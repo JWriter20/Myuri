@@ -282,8 +282,11 @@ A host has `move`, `click(button, clickCount, holdMs)`, `down`, `up`, `wheel`, `
 `keyUp`, `insertText`, `evaluate(target, fn, arg)` (run a page function on the target's
 element), `offset(target)` (the target's window offset from the page, or null when it has
 no element), `viewport()`, `now()` (ms) and `sleep(ms)`. A target is whatever the host
-resolves: a selector, a Playwright locator. The page functions are `SCROLL_PLAN_JS` and
-`HIT_TEST_JS`; the Python package runs the same source as the JS one.
+resolves: a selector, a Playwright locator. The page functions are `SCROLL_PLAN_JS`,
+`HIT_TEST_JS` and `FRAMES_JS`, which returns a promise that `evaluate` waits for, as
+Playwright's does; the Python package runs the same source as the JS one. After a wheel
+turn, the element must hold still across `LANDING_FRAMES` animation frames before the click
+aims at it.
 
 ```ts
 import { Actions, makeRng } from '@jwriter20/myuri'

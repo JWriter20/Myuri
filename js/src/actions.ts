@@ -28,7 +28,7 @@
 
 import { getRandomBoxPoint, shouldOvershoot } from './geometry.js'
 import type { BoundingBox, Vector } from './math.js'
-import { HIT_TEST_JS, type HitTestArgs } from './page-functions.js'
+import { FRAMES_JS, HIT_TEST_JS, type FramesArgs, type HitTestArgs } from './page-functions.js'
 import { CLICK_RUN_MS, type KeyStep, moveWith, planClick, planPoint, planPress, planType, wheelSteps, wheelStyleFor, type WheelSpec, type WheelStep } from './plan.js'
 import type { Rng } from './rng.js'
 import { SCROLL_EDGE, SCROLL_PAD, SCROLL_PLAN_JS, type ScrollPlan, type ScrollPlanArgs } from './scroll-plan.js'
@@ -97,7 +97,10 @@ export const RETRY_MS = [0, 20, 100, 100, 500]
 /** Scroll plans played before an element is taken as in view (one that moves as it scrolls needs more than one). */
 export const SCROLL_PASSES = 3
 
-/** How often a wheel's scroll is checked for having landed, and how long it may take. */
+/** Animation frames a wheel's scroll must hold still across to have landed. */
+export const LANDING_FRAMES = 10
+
+/** The least time between two checks of a wheel's scroll for having landed, and how long it may take. */
 export const LANDING_MS = [50, 1000] as const
 
 /**
@@ -489,16 +492,22 @@ export class Actions<T = unknown> {
 
   /**
    * Wait until the element stops moving, as a person waits for a scroll to
-   * land before aiming; a page that never stops is given `LANDING_MS`.
+   * land before aiming: it holds still across `LANDING_FRAMES` animation
+   * frames. A scroll can start frames after its wheel event, and a busy
+   * machine stalls frames, so a wait in ms alone can fall inside a pause. A
+   * page that never stops is given `LANDING_MS`.
    */
   private async landed(target: T): Promise<void> {
+    const host = this.host
     const [every, limit] = LANDING_MS
-    const deadline = this.host.now() + limit
+    const deadline = host.now() + limit
     let last = await this.measure(target)
-    while (this.host.now() < deadline) {
-      await this.wait(every)
+    while (last && host.now() < deadline) {
+      const start = host.now()
+      const framed = await host.evaluate<FramesArgs, Promise<boolean>>(target, FRAMES_JS, { frames: LANDING_FRAMES, ms: deadline - start })
+      await this.wait(start + every - host.now())
       const plan = await this.measure(target)
-      if (JSON.stringify(plan?.box) === JSON.stringify(last?.box)) return
+      if (framed && plan && JSON.stringify(plan.box) === JSON.stringify(last.box)) return
       last = plan
     }
   }

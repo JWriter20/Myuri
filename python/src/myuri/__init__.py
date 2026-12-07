@@ -5,7 +5,7 @@ input and run JS in the page). The simulation core (trajectories, scroll model,
 Markov typing, seeded RNG) is pure and shared with the TypeScript package.
 """
 import importlib.metadata as _metadata
-from .actions import LANDING_MS, PARTS, RETRY_MS, SCROLL_PASSES, WHEEL_PROBE, WHEEL_SCALE_RANGE, Actions, Host, Missed, run_async, run_sync, validate_steps
+from .actions import LANDING_FRAMES, LANDING_MS, PARTS, RETRY_MS, SCROLL_PASSES, WHEEL_PROBE, WHEEL_SCALE_RANGE, Actions, Host, Missed, run_async, run_sync, validate_steps
 from .cursor import Cursor, create_cursor
 from .drivers import (
     CdpDriver,
@@ -28,6 +28,7 @@ from .options import (
 )
 from .target_os import primary_modifier
 from .page_functions import (
+    FRAMES_JS,
     HIT_TEST_JS,
     RESOLVE_SELECTOR_JS,
     SCROLL_EDGE,
@@ -64,6 +65,7 @@ __all__ = [
     "Actions",
     "Host",
     "Missed",
+    "LANDING_FRAMES",
     "LANDING_MS",
     "PARTS",
     "RETRY_MS",
@@ -111,6 +113,7 @@ __all__ = [
     "WheelStep",
     "SCROLL_PLAN_JS",
     "HIT_TEST_JS",
+    "FRAMES_JS",
     "RESOLVE_SELECTOR_JS",
     "on_selector",
     "SCROLL_PAD",

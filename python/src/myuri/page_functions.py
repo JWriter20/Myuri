@@ -13,6 +13,8 @@ out of date. Coordinates are in the viewport of the window that runs them.
 - ``BOX_JS``: ``(el) ->`` its border box in the top page's viewport, or None
   when it has no size.
 - ``FOCUSED_FIELD_JS``: ``() ->`` the focused text field's state, or None.
+- ``FRAMES_JS``: ``(el, {frames, ms})`` -> a promise of True once ``frames``
+  animation frames of the element's window have run, or False when ``ms`` pass first.
 """
 from __future__ import annotations
 
@@ -28,6 +30,7 @@ HIT_TEST_JS: str = _SOURCE["HIT_TEST_JS"]
 SCROLL_PLAN_JS: str = _SOURCE["SCROLL_PLAN_JS"]
 BOX_JS: str = _SOURCE["BOX_JS"]
 FOCUSED_FIELD_JS: str = _SOURCE["FOCUSED_FIELD_JS"]
+FRAMES_JS: str = _SOURCE["FRAMES_JS"]
 
 SCROLL_PAD = max(20, VIEWPORT_PADDING + 5)
 """Top and bottom margin (px) of the band the target is scrolled into."""

@@ -3,11 +3,12 @@ import pytest
 
 from myuri import RETRY_MS, WHEEL_SCALE_RANGE, Actions, Missed, make_rng
 from myuri.actions import wheel_scale_from
-from myuri.page_functions import HIT_TEST_JS, SCROLL_PLAN_JS
+from myuri.page_functions import FRAMES_JS, HIT_TEST_JS, SCROLL_PLAN_JS
 
 BOX = {"x": 100, "y": 400, "width": 120, "height": 40}
 IN_VIEW = {"inView": True, "deltaY": 0, "hoverX": 0, "hoverY": 0, "isPage": True, "region": BOX, "box": BOX, "borders": [0, 0]}
 BELOW = {**IN_VIEW, "inView": False, "deltaY": 900, "hoverX": 640, "hoverY": 360, "region": None}
+FRAME_MS = 1000 / 60
 
 
 class FakeHost:
@@ -58,6 +59,9 @@ class FakeHost:
             return None if plan is None else {k: dict(v) if isinstance(v, dict) else v for k, v in plan.items()}
         if fn == HIT_TEST_JS:
             return self._next(self.hits)
+        if fn == FRAMES_JS:
+            self.t += arg["frames"] * FRAME_MS
+            return True
         raise AssertionError("unexpected page function")
 
     def offset(self, target):
@@ -116,6 +120,75 @@ def test_click_waits_for_the_wheels_scroll_to_land_before_it_aims():
     _, x, y, _ = [c for c in host.calls if c[0] == "move"][-1]
     assert BOX["x"] <= x <= BOX["x"] + BOX["width"]
     assert BOX["y"] <= y <= BOX["y"] + BOX["height"]
+
+
+class HoldingPage(FakeHost):
+    """A page that scrolls on its animation frames, ``speed`` px a frame toward
+    where its wheel events sent it, as a smooth scroll does. ``after`` frames
+    after a wheel event the scroll holds still for ``hold`` ms, with its frames
+    running (a scroll that starts late) or stalled (a busy machine)."""
+
+    def __init__(self, speed, after, hold, frames_run):
+        super().__init__()
+        self.speed, self.after, self.hold, self.frames_run = speed, after, hold, frames_run
+        self.y = self.goal = 760.0  # below the viewport; the scroll plan puts it at 400
+        self.frame = 0.0
+        self.held = (-1.0, -1.0)
+
+    def _holding(self, t):
+        return self.held[0] <= t < self.held[1]
+
+    def _run_frames(self):
+        while self.frame + FRAME_MS <= self.t:
+            self.frame += FRAME_MS
+            if not self._holding(self.frame):
+                self.y = max(self.goal, self.y - self.speed)
+
+    def wheel(self, dx, dy):
+        super().wheel(dx, dy)
+        self._run_frames()
+        self.goal -= dy
+        self.held = (self.t + self.after * FRAME_MS, self.t + self.after * FRAME_MS + self.hold)
+
+    def evaluate(self, target, fn, arg):
+        self._run_frames()
+        if fn == FRAMES_JS:
+            ran, frame, end = 0, self.frame, self.t + arg["ms"]
+            while ran < arg["frames"]:
+                frame += FRAME_MS
+                if frame > end:
+                    self.t = end
+                    return False
+                ran += self.frames_run or not self._holding(frame)
+            self.t = frame
+            return True
+        box = {"x": 100, "y": self.y, "width": 120, "height": 40}
+        if fn == SCROLL_PLAN_JS:
+            return {"inView": 20 <= self.y <= 660, "deltaY": self.y - 400, "hoverX": 640, "hoverY": 360,
+                    "isPage": True, "region": box, "box": box, "borders": [0, 0]}
+        if fn == HIT_TEST_JS:
+            inside = 100 <= arg["x"] <= 220 and self.y <= arg["y"] <= self.y + 40
+            return None if inside else "element is not at the point"
+        raise AssertionError("unexpected page function")
+
+
+@pytest.mark.parametrize("device, speed, after, hold, frames_run", [
+    # Frames stall mid-scroll for 200 ms, with 200 px still to go.
+    ("trackpad", 12, 2, 200, False),
+    # The last notch's scroll starts five frames late, on a page at rest.
+    ("mouse", 40, 0, 5 * FRAME_MS, True),
+])
+def test_click_aims_only_once_the_scroll_has_held_still_for_frames(device, speed, after, hold, frames_run):
+    aimed_at = []
+
+    def point(host, box, attempt, *, default, rng, play):
+        aimed_at.append(box.y)
+        return default()
+
+    host = HoldingPage(speed, after, hold, frames_run)
+    a = actions(host, device=device, parts={"point": point})
+    a.run(a.click("#t"))
+    assert aimed_at == [host.goal]
 
 
 def test_click_tries_a_miss_again_after_a_wait():
