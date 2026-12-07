@@ -36,7 +36,7 @@ import math
 from typing import Any, Callable, Dict, Generator, List, Mapping, Optional, Protocol, Sequence, Tuple, Union
 
 from .geometry import get_random_box_point, should_overshoot
-from .page_functions import HIT_TEST_JS, SCROLL_EDGE, SCROLL_PAD, SCROLL_PLAN_JS
+from .page_functions import FRAMES_JS, HIT_TEST_JS, SCROLL_EDGE, SCROLL_PAD, SCROLL_PLAN_JS
 from .plan import CLICK_RUN_MS, WheelSpec, move_with, plan_click, plan_point, plan_press, plan_type, wheel_steps, wheel_style_for
 from .rng import Rng
 from .settings import MyuriSettings, resolve_settings
@@ -53,7 +53,11 @@ RETRY_MS = (0, 20, 100, 100, 500)
 SCROLL_PASSES = 3
 """Scroll plans played before an element is taken as in view (one that moves as it scrolls needs more than one)."""
 
+LANDING_FRAMES = 10
+"""Animation frames a wheel's scroll must hold still across to have landed."""
+
 LANDING_MS = (50, 1000)
+"""The least time between two checks of a wheel's scroll for having landed, and how long it may take."""
 
 # Until the wheel is calibrated, a scroll into view of more than ``min_px`` page
 # px turns only ``share`` of it first and measures how far the page moved, so
@@ -68,7 +72,6 @@ def wheel_scale_from(sent: float, moved: float) -> Optional[float]:
     if not (abs(sent) > 10 and abs(moved) > 10) or (sent > 0) != (moved > 0):
         return None
     return min(WHEEL_SCALE_RANGE[1], max(WHEEL_SCALE_RANGE[0], _js_round((sent / moved) * 100) / 100))
-"""How often a wheel's scroll is checked for having landed, and how long it may take."""
 
 _BUTTONS = ("left", "right", "middle")
 
@@ -495,14 +498,20 @@ class Actions:
 
     def _landed(self, target: Any) -> Flow:
         """Wait until the element stops moving, as a person waits for a scroll
-        to land before aiming; a page that never stops is given ``LANDING_MS``."""
+        to land before aiming: it holds still across ``LANDING_FRAMES``
+        animation frames. A scroll can start frames after its wheel event, and
+        a busy machine stalls frames, so a wait in ms alone can fall inside a
+        pause. A page that never stops is given ``LANDING_MS``."""
+        host = self.host
         every, limit = LANDING_MS
-        deadline = self.host.now() + limit
+        deadline = host.now() + limit
         last = yield from self.measure(target)
-        while self.host.now() < deadline:
-            yield from self._wait(every)
+        while last is not None and host.now() < deadline:
+            start = host.now()
+            framed = yield host.evaluate(target, FRAMES_JS, {"frames": LANDING_FRAMES, "ms": deadline - start})
+            yield from self._wait(start + every - host.now())
             plan = yield from self.measure(target)
-            if (plan and plan["box"]) == (last and last["box"]):
+            if framed and plan is not None and plan["box"] == last["box"]:
                 return None
             last = plan
         return None
@@ -532,4 +541,4 @@ class Actions:
         return (yield from self.play(_key_steps(plan_press(key, self.rng, os=self.os, wpm=t.wpm, pauses=t.pauses))))
 
 
-__all__ = ["Actions", "Host", "LANDING_MS", "Missed", "PARTS", "RETRY_MS", "SCROLL_PASSES", "run_async", "run_sync", "validate_steps"]
+__all__ = ["Actions", "Host", "LANDING_FRAMES", "LANDING_MS", "Missed", "PARTS", "RETRY_MS", "SCROLL_PASSES", "run_async", "run_sync", "validate_steps"]

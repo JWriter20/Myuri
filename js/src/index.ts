@@ -68,6 +68,7 @@ export {
   Missed,
   validateSteps,
   PARTS,
+  LANDING_FRAMES,
   LANDING_MS,
   RETRY_MS,
   SCROLL_PASSES,
@@ -84,7 +85,7 @@ export {
 } from './actions.js'
 
 // Page functions the actions evaluate, one source for every language (page_functions.json).
-export { RESOLVE_SELECTOR_JS, HIT_TEST_JS, onSelector, type HitTestArgs } from './page-functions.js'
+export { RESOLVE_SELECTOR_JS, HIT_TEST_JS, FRAMES_JS, onSelector, type HitTestArgs, type FramesArgs } from './page-functions.js'
 export {
   SCROLL_PLAN_JS,
   SCROLL_PAD,

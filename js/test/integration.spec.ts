@@ -92,6 +92,10 @@ function makeFakeDriver(rect = { x: 100, y: 100, width: 200, height: 50 }) {
     scrollY: 0,
     frameElement: null,
     getComputedStyle: () => ({ visibility: 'visible', position: 'static', overflowY: 'visible' }),
+    // A still page's frames, at 60 Hz.
+    requestAnimationFrame: (cb: () => void) => setTimeout(cb, 16),
+    setTimeout,
+    clearTimeout,
   }
   const navigatorStub = { platform: 'Linux x86_64', userAgent: 'test' }
 

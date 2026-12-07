@@ -115,6 +115,29 @@ export const HIT_TEST_JS = (e: Element, at: HitTestArgs | null): string | null =
   return hit ? `<${hit.localName}> intercepts pointer events` : 'element is not at the point'
 }
 
+/** The argument of {@link FRAMES_JS}. */
+export interface FramesArgs {
+  frames: number
+  ms: number
+}
+
+/**
+ * True once `frames` animation frames of the element's window have run, or
+ * false when `ms` pass first (a window whose frames have stalled).
+ */
+export const FRAMES_JS = (el: Element, { frames, ms }: FramesArgs): Promise<boolean> =>
+  new Promise((resolve) => {
+    const win = el.ownerDocument.defaultView || window
+    const timer = win.setTimeout(() => resolve(false), ms)
+    let left = frames
+    const tick = () => {
+      if (--left > 0) return win.requestAnimationFrame(tick)
+      win.clearTimeout(timer)
+      resolve(true)
+    }
+    win.requestAnimationFrame(tick)
+  })
+
 /** The element's border box in the top page's viewport, or null when it has no size. */
 export const BOX_JS = (el: Element): BoundingBox | null => {
   const r = el.getBoundingClientRect()

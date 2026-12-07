@@ -12,10 +12,10 @@ import pytest
 from myuri import ClickOptions, Cursor, ScrollOptions, TypeOptions
 from myuri.motion.scroll_model import scroll_model
 from myuri.drivers.base import Driver
-from myuri.page_functions import BOX_JS, FOCUSED_FIELD_JS, HIT_TEST_JS, SCROLL_PLAN_JS, on_selector
+from myuri.page_functions import BOX_JS, FOCUSED_FIELD_JS, FRAMES_JS, HIT_TEST_JS, SCROLL_PLAN_JS, on_selector
 
 RECT = {"x": 100, "y": 100, "width": 200, "height": 50}
-PLAN_JS, HIT_JS, ELEMENT_BOX_JS = (on_selector(fn) for fn in (SCROLL_PLAN_JS, HIT_TEST_JS, BOX_JS))
+PLAN_JS, HIT_JS, ELEMENT_BOX_JS, FRAMES_ON = (on_selector(fn) for fn in (SCROLL_PLAN_JS, HIT_TEST_JS, BOX_JS, FRAMES_JS))
 PRESENT_JS = on_selector("() => true")
 
 
@@ -65,6 +65,8 @@ class FakeDriver(Driver):
             return None if inside else "<div> intercepts pointer events"
         if js in (ELEMENT_BOX_JS, PRESENT_JS):
             return dict(RECT)
+        if js == FRAMES_ON:  # a still page: its frames pass at once
+            return True
         if "innerWidth" in js:
             return {"width": 1280, "height": 720}
         if "scrollY" in js:
