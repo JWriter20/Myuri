@@ -36,6 +36,11 @@ export interface ScrollPlanArgs {
   /** Where the cursor is now: the hover point is chosen near it. */
   fromX: number
   fromY: number
+  /**
+   * The page's viewport in the coordinates of the window the plan runs in,
+   * for a plan run in a frame. Without it that window is taken to be the page's.
+   */
+  page?: BoundingBox
 }
 
 /**
@@ -60,16 +65,21 @@ export interface ScrollPlanArgs {
  * Self-contained so it can be serialized into the page: pass it to an
  * `evaluate` with the target element, e.g. Playwright's
  * `handle.evaluate(SCROLL_PLAN_JS, args)`. Null when the element is not visible.
+ *
+ * Coordinates are those of the window the plan runs in. That window is
+ * `document.defaultView`, never `window`: in an isolated world `window` may be
+ * the world's own global, which no element's `defaultView` is.
  */
 export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan | null => {
-  // Offset of a node's document viewport in top-page coordinates: mouse
-  // input is page-level, so every rect from inside a same-origin iframe
-  // is translated before any band/clip math.
+  const view = document.defaultView
+  // Offset of a node's document viewport in this window's coordinates, so
+  // every rect from inside a same-origin iframe of this window is translated
+  // before any band/clip math.
   const frameOffset = (node: Element): { x: number; y: number } => {
     let x = 0
     let y = 0
     let win = node.ownerDocument ? node.ownerDocument.defaultView : null
-    while (win && win !== window && win.frameElement) {
+    while (win && win !== view && win.frameElement) {
       const fe = win.frameElement as HTMLElement
       const fr = fe.getBoundingClientRect()
       x += fr.x + fe.clientLeft
@@ -93,7 +103,7 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
   const isFrameDocRoot = (node: Element): boolean =>
     !!node.ownerDocument &&
     node === node.ownerDocument.documentElement &&
-    node.ownerDocument.defaultView !== window
+    node.ownerDocument !== document
   // Walk up through shadow hosts AND same-origin frame boundaries.
   const stepUp = (node: Element): Element | null => {
     if (node.parentElement) return node.parentElement
@@ -107,6 +117,16 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
   }
   const vh = window.innerHeight || document.documentElement.clientHeight
   const vw = window.innerWidth || document.documentElement.clientWidth
+  // The part of this window's viewport that is on the page, and that part
+  // less the page's margins. A frame's own edges take no margin: a target may
+  // fill a frame shorter than the margins.
+  const page = arg.page ?? { x: 0, y: 0, width: vw, height: vh }
+  const viewTop = Math.max(page.y, 0)
+  const viewBottom = Math.min(page.y + page.height, vh)
+  const viewLeft = Math.max(page.x, 0)
+  const viewRight = Math.min(page.x + page.width, vw)
+  const padTop = Math.max(page.y + arg.pad, 0)
+  const padBottom = Math.min(page.y + page.height - arg.pad, vh)
   const elRect = rectOf(el)
   const elStyle = styleOf(el)
   // Not visible, as Playwright defines it: nothing to scroll to or press.
@@ -226,25 +246,25 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
 
   // Clear band: the viewport minus pinned bars, probed at the target's
   // column. Iterates a few levels for stacked bars (banner over header).
-  let clearTop = arg.pad
-  let clearBottom = vh - arg.pad
-  const probeX = Math.min(Math.max(elRect.left + elRect.width / 2, 5), vw - 5)
+  let clearTop = padTop
+  let clearBottom = padBottom
+  const probeX = Math.min(Math.max(elRect.left + elRect.width / 2, viewLeft + 5), viewRight - 5)
   for (let i = 0; i < 4; i++) {
     const r = pinnedRectAt(probeX, clearTop + 1)
-    if (r && r.bottom > clearTop) clearTop = Math.min(r.bottom + 2, vh)
+    if (r && r.bottom > clearTop) clearTop = Math.min(r.bottom + 2, viewBottom)
     else break
   }
   for (let i = 0; i < 4; i++) {
     const r = pinnedRectAt(probeX, clearBottom - 1)
-    if (r && r.top < clearBottom) clearBottom = Math.max(r.top - 2, 0)
+    if (r && r.top < clearBottom) clearBottom = Math.max(r.top - 2, viewTop)
     else break
   }
   if (clearBottom - clearTop < 40) {
     // Band collapsed (e.g. a full-screen fixed overlay): fall back to the
     // padded viewport so scroll math stays sane; the region occlusion
     // check below still reports the target unreachable if it truly is.
-    clearTop = arg.pad
-    clearBottom = vh - arg.pad
+    clearTop = padTop
+    clearBottom = padBottom
   }
 
   // Visible band of a chain scroller: for an iframe doc root that's the
@@ -262,8 +282,8 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
   // ancestor scroller's rect ∩ clear band ∩ viewport edges.
   let clipTop = clearTop
   let clipBottom = clearBottom
-  let clipLeft = arg.edge
-  let clipRight = vw - arg.edge
+  let clipLeft = Math.max(page.x + arg.edge, 0)
+  let clipRight = Math.min(page.x + page.width - arg.edge, vw)
   for (const c of chain) {
     const cr = scrollerRectOf(c)
     clipTop = Math.max(clipTop, cr.top)
@@ -321,16 +341,16 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
   let chosenIsPage = false
   let hoverTop = clearTop
   let hoverBottom = clearBottom
-  let hoverLeft = 5
-  let hoverRight = vw - 5
+  let hoverLeft = viewLeft + 5
+  let hoverRight = viewRight - 5
   const steps = chain.length + (pageCanMoveTarget ? 1 : 0)
   for (let i = 0; i < steps; i++) {
     const isPageStep = i === chain.length
     const node = isPageStep ? (document.documentElement as HTMLElement) : chain[i]
     let bTop = clearTop
     let bBottom = clearBottom
-    let bLeft = 5
-    let bRight = vw - 5
+    let bLeft = viewLeft + 5
+    let bRight = viewRight - 5
     if (!isPageStep) {
       const r = scrollerRectOf(node)
       bTop = Math.max(bTop, r.top)
@@ -381,9 +401,9 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
   // footer never scrolls the container behind it. The hover stays inside
   // the scroller's visible band ∩ clear band, never over a pinned bar.
   const clampHX = (x: number) =>
-    Math.min(Math.max(x, Math.max(hoverLeft + 5, 5)), Math.min(hoverRight - 5, vw - 5))
+    Math.min(Math.max(x, Math.max(hoverLeft + 5, viewLeft + 5)), Math.min(hoverRight - 5, viewRight - 5))
   const clampHY = (y: number) =>
-    Math.min(Math.max(y, Math.max(hoverTop + 5, 5)), Math.min(hoverBottom - 5, vh - 5))
+    Math.min(Math.max(y, Math.max(hoverTop + 5, viewTop + 5)), Math.min(hoverBottom - 5, viewBottom - 5))
   // Wheel routing matches Chromium: a wheel is consumed by the nearest
   // scrollable ancestor that can still MOVE in the wheel's direction, and
   // bubbles past one already at its limit. Treating every overflow:auto
@@ -423,8 +443,8 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
     // Equal-distance probes break toward the side with more gutter room,
     // so asymmetric layouts don't accumulate a systematic drift from a
     // fixed left-first order.
-    const roomLeft = arg.fromX - Math.max(hoverLeft + 5, 5)
-    const roomRight = Math.min(hoverRight - 5, vw - 5) - arg.fromX
+    const roomLeft = arg.fromX - Math.max(hoverLeft + 5, viewLeft + 5)
+    const roomRight = Math.min(hoverRight - 5, viewRight - 5) - arg.fromX
     const lateral =
       roomRight > roomLeft
         ? [0, 60, -60, 120, -120, 200, -200]

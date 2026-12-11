@@ -99,6 +99,18 @@ describe('Actions.play', () => {
   })
 })
 
+describe('Actions.measure', () => {
+  it('measures a target in a frame from its own window, and tells the plan where the page is', async () => {
+    const host = new FakeHost()
+    host.offset = () => [200, 150]
+    const a = actions(host)
+    a.moved(500, 400)
+    const plan = await a.measure('#t')
+    expect(host.args[0]).toMatchObject({ fromX: 300, fromY: 250, page: { x: -200, y: -150, width: 1280, height: 720 } })
+    expect(plan?.box).toEqual({ ...box, x: box.x + 200, y: box.y + 150 })
+  })
+})
+
 describe('Actions.click', () => {
   it('wheels an element into view over the planned point, then moves onto it and clicks once', async () => {
     const host = new FakeHost([below, inView])

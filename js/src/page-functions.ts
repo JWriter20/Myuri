@@ -4,7 +4,9 @@ import type { BoundingBox, Vector } from './math.js'
  * The functions the smart actions run in the page (actions.ts). They are
  * self-contained, so each can be serialized into an `evaluate`; the Python
  * package runs the same source, from page_functions.json (scripts/page-functions.mjs).
- * Coordinates are in the viewport of the window that runs them.
+ * Coordinates are in the viewport of the window that runs them. That window
+ * is `document.defaultView`, never `window`: in an isolated world `window` may
+ * be the world's own global, which no element's `defaultView` is.
  */
 
 /**
@@ -92,7 +94,7 @@ export const HIT_TEST_JS = (e: Element, at: HitTestArgs | null): string | null =
   if (at) {
     x = at.x
     y = at.y
-    for (let win: Window | null = e.ownerDocument.defaultView; win && win !== window && win.frameElement; win = win.parent) {
+    for (let win: Window | null = e.ownerDocument.defaultView; win && win !== document.defaultView && win.frameElement; win = win.parent) {
       const fe = win.frameElement as HTMLElement
       const fr = fe.getBoundingClientRect()
       x -= fr.x + fe.clientLeft
@@ -115,13 +117,13 @@ export const HIT_TEST_JS = (e: Element, at: HitTestArgs | null): string | null =
   return hit ? `<${hit.localName}> intercepts pointer events` : 'element is not at the point'
 }
 
-/** The element's border box in the top page's viewport, or null when it has no size. */
+/** The element's border box in the viewport of the window that runs this, or null when it has no size. */
 export const BOX_JS = (el: Element): BoundingBox | null => {
   const r = el.getBoundingClientRect()
   if (r.width === 0 && r.height === 0) return null
   let x = r.x
   let y = r.y
-  for (let win: Window | null = el.ownerDocument.defaultView; win && win !== window && win.frameElement; win = win.parent) {
+  for (let win: Window | null = el.ownerDocument.defaultView; win && win !== document.defaultView && win.frameElement; win = win.parent) {
     const fe = win.frameElement as HTMLElement
     const fr = fe.getBoundingClientRect()
     x += fr.x + fe.clientLeft

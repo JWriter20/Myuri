@@ -5,12 +5,14 @@ The JS package is their source (``js/src/page-functions.ts`` and
 ``page_functions.json`` from its build, and a JS test fails when the file is
 out of date. Coordinates are in the viewport of the window that runs them.
 
-- ``SCROLL_PLAN_JS``: ``(el, {finishPosition, pad, edge, fromX, fromY})`` -> the
-  scroll plan, or None when the element is not visible.
+- ``SCROLL_PLAN_JS``: ``(el, {finishPosition, pad, edge, fromX, fromY, page})`` ->
+  the scroll plan, or None when the element is not visible. ``page`` is the
+  page's viewport ``{x, y, width, height}`` in that window, for a plan run in
+  a frame.
 - ``HIT_TEST_JS``: ``(el, {x, y, pressing} | None)`` -> why a press at the point
   (the element's middle for None) would miss the element, or None.
 - ``RESOLVE_SELECTOR_JS``: ``(selector) -> element | None``.
-- ``BOX_JS``: ``(el) ->`` its border box in the top page's viewport, or None
+- ``BOX_JS``: ``(el) ->`` its border box in that window's viewport, or None
   when it has no size.
 - ``FOCUSED_FIELD_JS``: ``() ->`` the focused text field's state, or None.
 """
