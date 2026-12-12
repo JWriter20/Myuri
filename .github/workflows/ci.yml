@@ -20,6 +20,8 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
+      # The live-browser suites skip themselves without it.
+      - run: npx playwright-core install --with-deps chromium
       - run: npm test
 
   python:

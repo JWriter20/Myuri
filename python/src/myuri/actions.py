@@ -347,9 +347,11 @@ class Actions:
             return None
         dx, dy = offset
         here = yield from self._here()
+        width, height = yield self.host.viewport()
         plan = yield self.host.evaluate(target, SCROLL_PLAN_JS, {
             "finishPosition": self.finish_position, "pad": SCROLL_PAD, "edge": SCROLL_EDGE,
             "fromX": here.x - dx, "fromY": here.y - dy,
+            "page": {"x": -dx, "y": -dy, "width": width, "height": height},
         })
         if plan is None:
             return None

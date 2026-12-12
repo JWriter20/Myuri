@@ -95,6 +95,17 @@ def test_play_plays_nothing_when_a_step_is_bad():
     assert host.calls == []
 
 
+def test_measure_is_from_a_frames_own_window_and_tells_the_plan_where_the_page_is():
+    host = FakeHost()
+    host.offset = lambda target: (200, 150)
+    a = actions(host)
+    a.moved(500, 400)
+    plan = a.run(a.measure("#t"))
+    assert host.args[0]["fromX"] == 300 and host.args[0]["fromY"] == 250
+    assert host.args[0]["page"] == {"x": -200, "y": -150, "width": 1280, "height": 720}
+    assert plan["box"] == {**BOX, "x": BOX["x"] + 200, "y": BOX["y"] + 150}
+
+
 def test_click_wheels_into_view_then_moves_onto_it_and_clicks_once():
     host = FakeHost(plans=[BELOW, IN_VIEW])
     a = actions(host)

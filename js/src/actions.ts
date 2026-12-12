@@ -353,12 +353,14 @@ export class Actions<T = unknown> {
     if (!offset) return null
     const [dx, dy] = offset
     const here = await this.here()
+    const [width, height] = await this.host.viewport()
     const plan = await this.host.evaluate<ScrollPlanArgs, ScrollPlan | null>(target, SCROLL_PLAN_JS, {
       finishPosition: this.finishPosition,
       pad: SCROLL_PAD,
       edge: SCROLL_EDGE,
       fromX: here.x - dx,
       fromY: here.y - dy,
+      page: { x: -dx, y: -dy, width, height },
     })
     if (!plan) return null
     const shift = (r: BoundingBox | null) => r && { ...r, x: r.x + dx, y: r.y + dy }
