@@ -165,4 +165,30 @@ describe.skipIf(!hasChromium)('wheel routing hover probe (live browser)', () => 
     expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
     await page.close()
   })
+
+  // The same input inside an open shadow root: the page sees only its host.
+  it('moves off a focused number input inside a shadow root before wheeling', async () => {
+    const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
+    await page.setContent(`<!doctype html><html><head><style>
+      * { margin: 0; box-sizing: border-box; }
+      body { height: 2000px; }
+      #host { position: absolute; left: 300px; top: 170px; width: 200px; height: 40px; }
+      #target { position: absolute; top: 1500px; left: 350px; width: 120px; height: 30px; }
+    </style></head><body><div id="host"></div><button id="target">go</button><script>
+      document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML =
+        '<input id="gpa" type="number" step="0.1" style="width: 200px; height: 40px">'
+    </script></body></html>`)
+    await page.fill('#gpa', '3.8')
+    await page.focus('#gpa')
+    const { driver, ops } = recordingDriver(fromPlaywright(page))
+    const cursor = createCursor({ driver, seed: 14, start: { x: 400, y: 190 } })
+
+    await cursor.click('#target')
+
+    const hover = firstWheelHover(ops)
+    expect(hover.x < 300 || hover.x > 500 || hover.y < 170 || hover.y > 210).toBe(true)
+    expect(await page.inputValue('#gpa')).toBe('3.8')
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
+    await page.close()
+  })
 })
