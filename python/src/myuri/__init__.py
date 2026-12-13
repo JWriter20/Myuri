@@ -4,6 +4,8 @@ Bring your own driver (Playwright by default, or any backend that can dispatch
 input and run JS in the page). The simulation core (trajectories, scroll model,
 Markov typing, seeded RNG) is pure and shared with the TypeScript package.
 """
+import importlib.metadata as _metadata
+from .actions import LANDING_MS, PARTS, RETRY_MS, SCROLL_PASSES, WHEEL_PROBE, WHEEL_SCALE_RANGE, Actions, Host, Missed, run_async, run_sync, validate_steps
 from .cursor import Cursor, create_cursor
 from .drivers import (
     CdpDriver,
@@ -14,14 +16,36 @@ from .drivers import (
     from_cdp,
     from_playwright,
 )
-from .geometry import get_better_starting_position, get_random_box_point, path
+from .geometry import PlannedPoint, get_better_starting_position, get_random_box_point, path
 from .options import (
     ClickOptions,
+    DragOptions,
     MoveOptions,
     MoveToOptions,
     RandomMoveOptions,
     ScrollOptions,
     TypeOptions,
+)
+from .target_os import primary_modifier
+from .page_functions import (
+    HIT_TEST_JS,
+    RESOLVE_SELECTOR_JS,
+    SCROLL_EDGE,
+    SCROLL_PAD,
+    SCROLL_PLAN_JS,
+    on_selector,
+)
+from .plan import (
+    KeyStep,
+    WheelStep,
+    plan_click,
+    plan_move,
+    plan_point,
+    plan_press,
+    plan_select_all,
+    plan_type,
+    plan_wheel,
+    wheel_steps,
 )
 from .profile import profile_from_seed
 from .rng import SeededRng, gaussian, generate_random_seed, make_rng
@@ -29,11 +53,26 @@ from .settings import MyuriSettings, default_settings, resolve_settings
 from .types import BoundingBox, TimedVector, Vector, ViewportSize
 from .typing_engine.typer import HumanTyper, TyperInput
 
-__version__ = "2.1.0"
+try:
+    __version__ = _metadata.version("myuri")
+except _metadata.PackageNotFoundError:  # running from a source checkout
+    __version__ = "0.0.0"
 
 __all__ = [
     "Cursor",
     "create_cursor",
+    "Actions",
+    "Host",
+    "Missed",
+    "LANDING_MS",
+    "PARTS",
+    "RETRY_MS",
+    "SCROLL_PASSES",
+    "WHEEL_PROBE",
+    "WHEEL_SCALE_RANGE",
+    "run_async",
+    "run_sync",
+    "validate_steps",
     "Driver",
     "PlaywrightDriver",
     "CdpDriver",
@@ -58,8 +97,27 @@ __all__ = [
     "path",
     "get_random_box_point",
     "get_better_starting_position",
+    "primary_modifier",
+    "plan_move",
+    "plan_point",
+    "plan_click",
+    "plan_type",
+    "plan_press",
+    "plan_select_all",
+    "plan_wheel",
+    "wheel_steps",
+    "PlannedPoint",
+    "KeyStep",
+    "WheelStep",
+    "SCROLL_PLAN_JS",
+    "HIT_TEST_JS",
+    "RESOLVE_SELECTOR_JS",
+    "on_selector",
+    "SCROLL_PAD",
+    "SCROLL_EDGE",
     "MoveOptions",
     "ClickOptions",
+    "DragOptions",
     "MoveToOptions",
     "ScrollOptions",
     "TypeOptions",

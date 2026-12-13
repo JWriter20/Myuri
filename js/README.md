@@ -8,13 +8,13 @@ not talk to a browser itself — you inject a small **Driver**, so it works with
 Playwright, Puppeteer, raw CDP, or anything you can wrap.
 
 ```bash
-npm install @jobharvest/myuri
+npm install @jwriter20/myuri
 ```
 
 ## Quick start (Playwright)
 
 ```ts
-import { createCursor } from '@jobharvest/myuri'
+import { createCursor } from '@jwriter20/myuri'
 import { chromium } from 'playwright'
 
 const page = await (await chromium.launch()).newPage()
@@ -31,7 +31,7 @@ await cursor.dispose()
 ## Bring your own driver
 
 ```ts
-import { createCursor, defineDriver } from '@jobharvest/myuri'
+import { createCursor, defineDriver } from '@jwriter20/myuri'
 
 const cursor = createCursor({
   driver: defineDriver({
@@ -51,19 +51,39 @@ const cursor = createCursor({
 `fromPlaywright` / `fromCDP` / `fromPuppeteer` turn a page into a driver:
 
 ```ts
-import { createCursor, fromPlaywright, fromCDP } from '@jobharvest/myuri'
+import { createCursor, fromPlaywright, fromCDP } from '@jwriter20/myuri'
 
 const cursor = createCursor(fromPlaywright(page), { seed: 1234 })
 // or let createCursor infer the driver from a raw page:
 const cursor2 = createCursor(page, { seed: 1234 })
 ```
 
-(`playwrightDriver`/`cdpDriver`/`puppeteerDriver` from `@jobharvest/myuri/drivers` are
+(`playwrightDriver`/`cdpDriver`/`puppeteerDriver` from `@jwriter20/myuri/drivers` are
 the same functions under descriptive names.)
 
 The `Driver` needs input primitives (`move`, `click`, `down`, `up`, `wheel`, `press`)
 plus one query seam, `evaluate(fn, arg)`, which every DOM measurement is built on.
 Optional `insertText`/`setClipboard`/`isClosed`/`dispose` get sensible defaults.
+
+## The identity's OS
+
+`createCursor(page, { os: 'macos' | 'windows' | 'linux' })` matches the input to the OS the
+browser claims: the paste and select-all modifier (Cmd on macOS, Ctrl elsewhere), whether a
+move repeats the position the pointer is already on (only on macOS), the mouse wheel style,
+and which axis a Shift+wheel scroll carries. How long a person takes is the same on every OS.
+
+## Planning without a browser
+
+`planMove`, `planPoint`, `planClick`, `planType`, `planPress`, `planSelectAll` and `planWheel`
+return the timelines a `Cursor` plays, from an `rng` such as `makeRng(seed)`; the Cursor is
+built on them. See the [project README](https://github.com/JWriter20/Myuri#planning-without-a-browser).
+
+## Smart actions on your own host
+
+`new Actions(host, rng, { os, parts })` runs the Cursor's actions (click, scroll into view,
+type) on any host that can send input and run a page function. Pass `parts` to replace a
+step (`move`, `press`, `point`, `reaches`, `intoView`, `wheel`, `type`, `key`) and keep the
+rest. See the [project README](https://github.com/JWriter20/Myuri#smart-actions-on-your-own-host).
 
 ## Determinism
 

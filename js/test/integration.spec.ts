@@ -4,6 +4,23 @@ import { type Driver, type PageFunction } from '../src/drivers/types.js'
 import { scrollModel, type ScrollEvent } from '../src/motion/scroll-model.js'
 
 /**
+ * Replace globals for one page-function call and return the undo. Defined, not
+ * assigned: Node 21+ has a getter-only `navigator`.
+ */
+function stubGlobals(values: Record<string, unknown>): () => void {
+  const names = ['document', 'window', 'navigator']
+  const saved = names.map((n) => Object.getOwnPropertyDescriptor(globalThis, n))
+  for (const [n, value] of Object.entries(values))
+    Object.defineProperty(globalThis, n, { value, configurable: true, writable: true })
+  return () =>
+    names.forEach((n, i) => {
+      const d = saved[i]
+      if (d) Object.defineProperty(globalThis, n, d)
+      else delete (globalThis as Record<string, unknown>)[n]
+    })
+}
+
+/**
  * A headless driver that runs page-functions against a minimal DOM stub, so the
  * whole Cursor -> page-query -> driver path can be exercised without a browser.
  * A single element sits at the given rect; `elementFromPoint` reports it for any
@@ -14,9 +31,18 @@ function makeFakeDriver(rect = { x: 100, y: 100, width: 200, height: 50 }) {
   const record = (op: string, ...args: unknown[]) => calls.push({ op, args })
 
   const el = {
+    tagName: 'BUTTON',
+    localName: 'button',
     shadowRoot: null,
     parentNode: null,
+    parentElement: null,
     assignedSlot: null,
+    get ownerDocument() {
+      return documentStub
+    },
+    matches: () => false,
+    closest: () => null,
+    contains: (node: unknown) => node === el,
     // cursor.ts walks up via parentElement, falling back to getRootNode() to
     // detect a shadow host. This top-level stub has no shadow root, so return a
     // document-like root with no `.host` (traversal stops there).
@@ -50,13 +76,23 @@ function makeFakeDriver(rect = { x: 100, y: 100, width: 200, height: 50 }) {
         bottom: 720,
       }),
     },
+    body: {},
+    get defaultView() {
+      return windowStub
+    },
     querySelector: (_sel: string) => el,
     querySelectorAll: (_sel: string) => [] as unknown[],
     evaluate: () => ({ singleNodeValue: null }),
     elementFromPoint: (x: number, y: number) =>
       x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height ? el : null,
   }
-  const windowStub = { innerWidth: 1280, innerHeight: 720, scrollY: 0 }
+  const windowStub = {
+    innerWidth: 1280,
+    innerHeight: 720,
+    scrollY: 0,
+    frameElement: null,
+    getComputedStyle: () => ({ visibility: 'visible', position: 'static', overflowY: 'visible' }),
+  }
   const navigatorStub = { platform: 'Linux x86_64', userAgent: 'test' }
 
   const driver: Driver = {
@@ -79,17 +115,11 @@ function makeFakeDriver(rect = { x: 100, y: 100, width: 200, height: 50 }) {
       record('press', key)
     },
     async evaluate<A, R>(fn: PageFunction<A, R>, arg: A): Promise<R> {
-      const g = globalThis as Record<string, unknown>
-      const saved = { document: g.document, window: g.window, navigator: g.navigator }
-      g.document = documentStub
-      g.window = windowStub
-      g.navigator = navigatorStub
+      const restore = stubGlobals({ document: documentStub, window: windowStub, navigator: navigatorStub })
       try {
         return (await fn(arg)) as R
       } finally {
-        g.document = saved.document
-        g.window = saved.window
-        g.navigator = saved.navigator
+        restore()
       }
     },
     isClosed() {
@@ -102,13 +132,7 @@ function makeFakeDriver(rect = { x: 100, y: 100, width: 200, height: 50 }) {
 describe('Cursor (headless integration)', () => {
   let restore: () => void
   beforeEach(() => {
-    const g = globalThis as Record<string, unknown>
-    const prev = { document: g.document, window: g.window, navigator: g.navigator }
-    restore = () => {
-      g.document = prev.document
-      g.window = prev.window
-      g.navigator = prev.navigator
-    }
+    restore = stubGlobals({})
   })
   afterEach(() => restore())
 
@@ -135,13 +159,40 @@ describe('Cursor (headless integration)', () => {
     expect(firstMoveIdx).toBeLessThan(clickIdx)
   })
 
+  it('clicks the element again where the pointer rests, without a move', async () => {
+    const { driver, calls } = makeFakeDriver()
+    const cursor = createCursor({ driver, seed: 2 })
+    await cursor.click('#target')
+    const first = calls.length
+    await cursor.click('#target')
+    expect(calls.slice(first).map((c) => c.op)).toEqual(['click'])
+  })
+
+  it('continues a run when clicked again in place, as rapid clicks are', async () => {
+    const { driver } = makeFakeDriver()
+    const times: number[] = []
+    const holds: number[] = []
+    const cursor = createCursor({
+      driver: { ...driver, async click(_b, _n, holdMs) { times.push(Date.now()); holds.push(holdMs ?? 0) } },
+      seed: 5,
+    })
+    await cursor.move('#target')
+    for (let i = 0; i < 15; i++) await cursor.click(undefined, { waitForClick: 0 })
+    const med = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]
+    // People's rapid clicks in place: up -> down 71-88 ms, held 63-79 ms.
+    expect(med(times.slice(1).map((t, i) => t - times[i]))).toBeGreaterThan(60)
+    expect(med(holds.slice(1))).toBeLessThan(88)
+  })
+
   it('type clicks the field then presses keys', async () => {
     const { driver, calls } = makeFakeDriver()
     const cursor = createCursor({ driver, seed: 3, settings: { typing: { mistakeMultiplier: 0 } } })
     await cursor.type('hi', '#target')
-    const pressed = calls.filter((c) => c.op === 'press').map((c) => c.args[0])
+    const pressed = calls.filter((c) => c.op === 'down').map((c) => c.args[0])
     expect(pressed).toContain('h')
     expect(pressed).toContain('i')
+    // Every key that went down came back up.
+    expect(calls.filter((c) => c.op === 'up').map((c) => c.args[0]).sort()).toEqual([...pressed].sort())
   })
 
   /**
@@ -169,9 +220,9 @@ describe('Cursor (headless integration)', () => {
         }
         return fake.driver.evaluate(fn, arg)
       },
-      async press(key, options) {
+      async down(key) {
         if (key === 'Backspace') value = ''
-        return fake.driver.press(key, options)
+        return fake.driver.down(key)
       },
     }
     return { driver, calls: fake.calls }
@@ -187,7 +238,7 @@ describe('Cursor (headless integration)', () => {
     // The focusing click is click 1; clicks 2 and 3 complete the triple-click.
     expect(clickCounts(calls)).toEqual([1, 2, 3])
     expect(calls.filter((c) => c.op === 'down' && ['Control', 'Meta'].includes(c.args[0] as string))).toEqual([])
-    expect(calls.some((c) => c.op === 'press' && c.args[0] === 'Backspace')).toBe(true)
+    expect(calls.some((c) => c.op === 'down' && c.args[0] === 'Backspace')).toBe(true)
   })
 
   it('clearExisting leaves an empty field alone', async () => {
@@ -229,7 +280,7 @@ describe('Cursor (headless integration)', () => {
       },
     }
     try {
-      const cursor = createCursor({ driver, seed: 8, settings: { scroll: { speedFactor: 1 } } })
+      const cursor = createCursor({ driver, seed: 8, settings: { variation: 0 } })
       await cursor.scroll('#target', { maxTries: 1 })
     } finally {
       scrollModel.generateScrollPath = generate
@@ -246,6 +297,21 @@ describe('Cursor (headless integration)', () => {
     const plannedDistance = planned.reduce((sum, e) => sum + e.deltaY, 0)
     const sentDistance = first.reduce((sum, w) => sum + w.deltaY, 0)
     expect(Math.abs(sentDistance - plannedDistance)).toBeLessThanOrEqual(1)
+  })
+
+  it('scroll with device mouse sends whole notches', async () => {
+    const fake = makeFakeDriver({ x: 100, y: 1500, width: 200, height: 50 })
+    const sent: number[] = []
+    const driver: Driver = {
+      ...fake.driver,
+      async wheel(_deltaX, deltaY) {
+        sent.push(deltaY)
+      },
+    }
+    const cursor = createCursor({ driver, seed: 8, settings: { scroll: { device: 'mouse' } } })
+    await cursor.scroll('#target', { maxTries: 1 })
+    expect(sent.length).toBeGreaterThan(0)
+    for (const d of sent) expect(d % 100).toBe(0)
   })
 
   it('is deterministic: same seed -> same landing point', async () => {

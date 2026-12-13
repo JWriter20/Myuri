@@ -1,4 +1,5 @@
 import { type BoundingBox, type ViewportSize } from '../math.js'
+import { primaryModifier, type Os } from '../target-os.js'
 
 /** Mouse button for `click`. */
 export type MouseButton = 'left' | 'right' | 'middle'
@@ -25,7 +26,7 @@ export type PageFunction<A, R> = (arg: A) => R | Promise<R>
  * run JS in the page and dispatch input can be wrapped.
  *
  * Build one with {@link defineDriver}, which supplies defaults for the optional
- * members, or use a prebuilt wrapper from `myuri/drivers`.
+ * members, or use a prebuilt wrapper from `@jwriter20/myuri/drivers`.
  */
 export interface Driver {
   // ---- input primitives (required) ----
@@ -34,9 +35,12 @@ export interface Driver {
   /**
    * Press-and-release the mouse at its current position. `clickCount` is the
    * click's place in a multi-click (2 and 3 continue a double/triple click,
-   * which browsers use to select a word/line). Defaults to 1.
+   * which browsers use to select a word/line). Defaults to 1. `holdMs` is
+   * how long to hold the button between down and up; the cursor draws one per
+   * click from recorded people (see `motion/click-model.ts`). A driver that
+   * ignores it holds for its own fixed time.
    */
-  click(button?: MouseButton, clickCount?: number): Promise<void>
+  click(button?: MouseButton, clickCount?: number, holdMs?: number): Promise<void>
   /** Press a modifier/key down (no release). */
   down(key: string): Promise<void>
   /** Release a previously held key. */
@@ -57,6 +61,10 @@ export interface Driver {
   setClipboard?(text: string): Promise<void>
   /** Whether the page/target is gone. Defaults to always-open. */
   isClosed?(): boolean
+  /** Press a mouse button without releasing it (for drags). No default: `drag` needs it. */
+  mouseDown?(button?: MouseButton): Promise<void>
+  /** Release a button pressed with `mouseDown`. */
+  mouseUp?(button?: MouseButton): Promise<void>
   /** Release backend resources (e.g. detach a CDP session). Defaults to no-op. */
   dispose?(): Promise<void>
 }
@@ -80,7 +88,18 @@ export type { BoundingBox, ViewportSize }
  * are implemented in terms of `evaluate`/`press` so a minimal driver only needs
  * the input primitives plus `evaluate`.
  */
-export function defineDriver(driver: Driver): ResolvedDriver {
+function missing(name: string): () => Promise<void> {
+  return async () => {
+    throw new Error(`myuri: this driver has no ${name}(), which drag needs`)
+  }
+}
+
+/**
+ * `os` is the OS the browser claims: the default `insertText` pastes with its
+ * modifier. Without it, the modifier is read from the page's
+ * `navigator.platform`.
+ */
+export function defineDriver(driver: Driver, options: { os?: Os } = {}): ResolvedDriver {
   const setClipboard =
     driver.setClipboard?.bind(driver) ??
     (async (text: string): Promise<void> => {
@@ -110,14 +129,14 @@ export function defineDriver(driver: Driver): ResolvedDriver {
     driver.insertText?.bind(driver) ??
     (async (text: string): Promise<void> => {
       // No native insert: place on the clipboard and paste with the platform
-      // modifier. Platform is detected in-page (the *browser's* platform),
-      // not from the automation host's OS.
+      // modifier, the *browser's* platform, not the automation host's.
       await setClipboard(text)
-      const isMac = await driver.evaluate(
-        () => /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent),
-        null,
-      )
-      const mod = isMac ? 'Meta' : 'Control'
+      const mod =
+        options.os !== undefined
+          ? primaryModifier(options.os)
+          : (await driver.evaluate(() => /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent), null))
+            ? 'Meta'
+            : 'Control'
       await driver.down(mod)
       await driver.press('v')
       await driver.up(mod)
@@ -144,6 +163,8 @@ export function defineDriver(driver: Driver): ResolvedDriver {
     insertText,
     setClipboard,
     isClosed: driver.isClosed?.bind(driver) ?? (() => false),
+    mouseDown: driver.mouseDown?.bind(driver) ?? missing('mouseDown'),
+    mouseUp: driver.mouseUp?.bind(driver) ?? missing('mouseUp'),
     dispose: driver.dispose?.bind(driver) ?? (async () => {}),
   }
 }

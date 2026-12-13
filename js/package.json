@@ -1,6 +1,6 @@
 {
-  "name": "@jobharvest/myuri",
-  "version": "3.0.3",
+  "name": "@jwriter20/myuri",
+  "version": "5.1.1",
   "description": "API-agnostic human-like browser cursor, keyboard, and scroll simulation. Bring your own driver (Playwright, CDP, Puppeteer, or custom).",
   "homepage": "https://github.com/JWriter20/Myuri#readme",
   "bugs": {
@@ -12,7 +12,7 @@
     "directory": "js"
   },
   "publishConfig": {
-    "access": "restricted"
+    "access": "public"
   },
   "license": "LGPL-3.0-or-later",
   "author": "Jake Writer",
@@ -22,15 +22,18 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
     },
     "./drivers": {
       "types": "./dist/drivers/index.d.ts",
-      "import": "./dist/drivers/index.js"
+      "import": "./dist/drivers/index.js",
+      "default": "./dist/drivers/index.js"
     },
     "./settings": {
       "types": "./dist/settings.d.ts",
-      "import": "./dist/settings.js"
+      "import": "./dist/settings.js",
+      "default": "./dist/settings.js"
     }
   },
   "files": [
@@ -41,10 +44,11 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "pretest": "npm run build",
     "test": "vitest run",
     "test:watch": "vitest",
     "prepublishOnly": "npm run build",
-    "prepack": "node -e \"for (const f of ['LICENSE','NOTICE']) require('fs').copyFileSync('../'+f, f)\""
+    "prepack": "node -e \"const fs=require('fs');for (const f of ['LICENSE','NOTICE']) fs.copyFileSync('../'+f, f)\""
   },
   "keywords": [
     "playwright",
@@ -59,7 +63,7 @@
     "anti-detection"
   ],
   "dependencies": {
-    "cursory-js": "^2.0.2"
+    "cursory-js": "^2.1.0"
   },
   "peerDependencies": {
     "playwright-core": ">=1.40.0"
