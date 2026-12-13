@@ -196,11 +196,17 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
   // occluders count: anything that scrolls WITH the target (open dropdown
   // layers, decorative wrappers) would re-occlude after every scroll and
   // wedge the retry loop into its timeout.
-  // elementFromPoint that descends into same-origin iframes at the point,
-  // translating into each frame's viewport coordinates as it goes.
+  // elementFromPoint that descends into open shadow roots and same-origin
+  // iframes at the point, translating into each frame's viewport coordinates
+  // as it goes.
   const hitAtPoint = (x: number, y: number): Element | null => {
     let hit = document.elementFromPoint(x, y)
     for (;;) {
+      const inShadow = hit?.shadowRoot?.elementFromPoint(x, y)
+      if (inShadow && inShadow !== hit) {
+        hit = inShadow
+        continue
+      }
       if (!hit || (hit.tagName !== 'IFRAME' && hit.tagName !== 'FRAME')) return hit
       let inner: Document | null = null
       try {
@@ -411,6 +417,9 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
   // layouts full of decorative scroll wrappers even though the wheel
   // would have landed fine where it sat.
   const consumesWheel = (n: Element): boolean => {
+    // A focused number or range input steps its value under the wheel instead
+    // of scrolling (one wheel cleared a typed GPA, and the page never moved).
+    if (n.tagName === 'INPUT' && n === (n.getRootNode() as Document | ShadowRoot).activeElement && /^(number|range)$/.test((n as HTMLInputElement).type)) return true
     if (isFrameDocRoot(n)) {
       // A wheel over a scrollable iframe doc is consumed by the frame's
       // window until it hits its limit, then bubbles to the host.
