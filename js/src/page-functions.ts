@@ -111,7 +111,8 @@ export const HIT_TEST_JS = (e: Element, at: HitTestArgs | null): string | null =
     if (!inner || inner === hit) break
     hit = inner
   }
-  for (let n: Node | null = hit; n; n = n.parentNode || (n as ShadowRoot).host || null) {
+  // Up the tree as drawn: a slotted node sits in its slot, so a slotted icon is inside the shadow button it fills.
+  for (let n: Node | null = hit; n; n = (n as Element).assignedSlot || n.parentNode || (n as ShadowRoot).host || null) {
     if (n === e || n === target || n === field || (n as HTMLLabelElement).control === field) return null
   }
   return hit ? `<${hit.localName}> intercepts pointer events` : 'element is not at the point'
