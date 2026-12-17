@@ -87,6 +87,28 @@ def test_play_sends_each_step_at_its_time_and_a_late_step_delays_only_itself():
     assert host.calls == [("move", 1, 1, 0), ("move", 2, 2, 30), ("move", 3, 3, 100)]
 
 
+def test_play_never_sleeps_a_negative_time_when_the_clock_moves_between_reads():
+    class TickingHost(FakeHost):
+        """A clock that moves on every read, and a sleep that rejects a negative
+        wait as time.sleep does."""
+
+        def now(self):
+            self.t += 4
+            return self.t
+
+        def sleep(self, ms):
+            if ms < 0:
+                raise ValueError("sleep length must be non-negative")
+            self.t += ms
+
+    host = TickingHost()
+    a = actions(host)
+    # start = 4, the step is due at 10. The check reads 8 (2 ms to go); a second
+    # read for the sleep would be 12, a wait of -2.
+    a.run(a.play([("move", 1, 1, 6)]))
+    assert host.kinds() == ["move"]
+
+
 def test_play_plays_nothing_when_a_step_is_bad():
     host = FakeHost()
     a = actions(host)
