@@ -287,9 +287,10 @@ class Actions:
         timeline = validate_steps(steps)
         start = host.now()
         for kind, values, t in timeline:
-            # A timer may fire early, so wait until the step is due.
-            while start + t - host.now() > 0:
-                yield host.sleep(start + t - host.now())
+            # A timer may fire early, so wait until the step is due. The clock is
+            # read once a pass: a second read is later, and can be past the step.
+            while (wait := start + t - host.now()) > 0:
+                yield host.sleep(wait)
             if kind == "move":
                 yield host.move(*values)
                 self.moved(*values)
