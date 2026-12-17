@@ -288,8 +288,10 @@ class Actions:
         start = host.now()
         for kind, values, t in timeline:
             # A timer may fire early, so wait until the step is due.
-            while start + t - host.now() > 0:
-                yield host.sleep(start + t - host.now())
+            # Read the clock once per wait: a second read can be past the step and
+            # hand sleep a negative wait, which time.sleep rejects.
+            while (wait := start + t - host.now()) > 0:
+                yield host.sleep(wait)
             if kind == "move":
                 yield host.move(*values)
                 self.moved(*values)
