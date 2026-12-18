@@ -5,12 +5,18 @@ The JS package is their source (``js/src/page-functions.ts`` and
 ``page_functions.json`` from its build, and a JS test fails when the file is
 out of date. Coordinates are in the viewport of the window that runs them.
 
-- ``SCROLL_PLAN_JS``: ``(el, {finishPosition, pad, edge, fromX, fromY, page})`` ->
-  the scroll plan, or None when the element is not visible. ``page`` is the
-  page's viewport ``{x, y, width, height}`` in that window, for a plan run in
-  a frame.
+- ``SCROLL_PLAN_JS``: ``(el, {finishPosition, pad, edge, fromX, fromY, page, clip, part, still})`` ->
+  the scroll plan, or None when the element is not visible. For a plan run in
+  a frame, ``page`` is the page's viewport ``{x, y, width, height}`` in that
+  window, ``clip`` the part of the window that shows and ``still`` whether a
+  wheel leaves the window unscrolled; ``part`` is the part of the element to
+  bring into view, in place of its box.
 - ``HIT_TEST_JS``: ``(el, {x, y, pressing} | None)`` -> why a press at the point
   (the element's middle for None) would miss the element, or None.
+- ``FRAME_VIEW_JS``: ``(frame, shown | None) -> {box, clip, scrolls}``: the
+  viewport of a frame element's window, the part of it that shows (cut to
+  ``shown``, the part of the running window that shows, when given), and
+  whether a wheel scrolls it.
 - ``RESOLVE_SELECTOR_JS``: ``(selector) -> element | None``.
 - ``BOX_JS``: ``(el) ->`` its border box in that window's viewport, or None
   when it has no size.
@@ -29,6 +35,7 @@ RESOLVE_SELECTOR_JS: str = _SOURCE["RESOLVE_SELECTOR_JS"]
 HIT_TEST_JS: str = _SOURCE["HIT_TEST_JS"]
 SCROLL_PLAN_JS: str = _SOURCE["SCROLL_PLAN_JS"]
 BOX_JS: str = _SOURCE["BOX_JS"]
+FRAME_VIEW_JS: str = _SOURCE["FRAME_VIEW_JS"]
 FOCUSED_FIELD_JS: str = _SOURCE["FOCUSED_FIELD_JS"]
 
 SCROLL_PAD = max(20, VIEWPORT_PADDING + 5)

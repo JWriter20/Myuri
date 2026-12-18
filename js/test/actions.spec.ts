@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { Actions, Missed, RETRY_MS, WHEEL_SCALE_RANGE, wheelScaleFrom, type Host, type Step } from '../src/actions.js'
-import { HIT_TEST_JS } from '../src/page-functions.js'
+import { FRAME_VIEW_JS, HIT_TEST_JS } from '../src/page-functions.js'
 import { SCROLL_PLAN_JS, type ScrollPlan } from '../src/scroll-plan.js'
 import { makeRng } from '../src/rng.js'
 
@@ -299,5 +299,165 @@ describe('wheel calibration', () => {
     const sent = host.calls.filter((c) => c[0] === 'wheel').reduce((s, c) => s + (c[2] as number), 0)
     expect(a.wheelScale).toBe(scale)
     expect(Math.abs(sent * 1.32 - 1000)).toBeLessThan(140)
+  })
+})
+
+/**
+ * A host whose target is two frames deep. The outer frame is at (100, 540) of
+ * the page and 150 px tall. The inner frame is at the top of the outer one's
+ * window, 250 px tall, and holds the target at y 151..193 of its window: past
+ * the outer frame's edge, though on the page (y 691..733 of 900). Scrolling
+ * the outer frame's window, which is the inner frame element's, shows it.
+ */
+class FramedHost extends FakeHost {
+  seen: [target: string, fn: unknown, arg: any][] = []
+  innerPlan: ScrollPlan = { ...below, deltaY: 60, hoverX: 200, hoverY: 60 }
+  hit: Record<string, string | null> = {}
+  outerScrolls = true
+  frames(target: string): string[] {
+    return target === '#t' ? ['inner', 'outer'] : []
+  }
+  override offset(): [number, number] {
+    return [100, 540]
+  }
+  override viewport(): [number, number] {
+    return [1280, 900]
+  }
+  override evaluate<A, R>(target: string, fn: (el: any, arg: A) => R, arg?: A): R {
+    this.seen.push([target, fn, arg])
+    const cut = { x: 120, y: 151, width: 140, height: 42 }
+    if (fn === (FRAME_VIEW_JS as unknown)) {
+      // The outer frame's window is the page's; the inner frame fills the outer one's window.
+      if (target === 'outer') return { box: { x: 100, y: 540, width: 400, height: 150 }, clip: { x: 100, y: 540, width: 400, height: 150 }, scrolls: this.outerScrolls } as R
+      return { box: { x: 0, y: 0, width: 380, height: 250 }, clip: { x: 0, y: 0, width: 380, height: 150 }, scrolls: true } as R
+    }
+    if (fn === (HIT_TEST_JS as unknown)) return (this.hit[target] ?? null) as R
+    if (target === '#t') return { ...below, deltaY: 0, box: cut } as R
+    if (target === 'inner') return { ...this.innerPlan, box: cut } as R
+    return { ...below, deltaY: 30, box: cut } as R
+  }
+  /** The arguments of the plans run on `target`, as the page gets them. */
+  plansOf(target: string) {
+    return this.seen.filter(([t, fn]) => t === target && fn === (SCROLL_PLAN_JS as unknown)).map(([, , arg]) => JSON.parse(JSON.stringify(arg)))
+  }
+}
+
+describe('Actions on a target in frames', () => {
+  it('tells each plan what the frames around its window show of it', async () => {
+    const host = new FramedHost()
+    await actions(host).measure('#t')
+    const views = host.seen.filter(([, fn]) => fn === (FRAME_VIEW_JS as unknown))
+    expect(views.map(([t, , arg]) => [t, arg])).toEqual([
+      ['outer', { x: 0, y: 0, width: 1280, height: 900 }],
+      ['inner', { x: 0, y: 0, width: 400, height: 150 }],
+    ])
+    expect(host.plansOf('#t')[0].clip).toEqual({ x: 0, y: 0, width: 380, height: 150 })
+    expect(host.plansOf('inner')[0].clip).toEqual({ x: 0, y: 0, width: 400, height: 150 })
+  })
+
+  it('tells a plan when its window is one of a frame that a wheel does not scroll', async () => {
+    const host = new FramedHost()
+    host.outerScrolls = false
+    await actions(host).measure('#t')
+    // The inner frame element is in the outer frame's window.
+    expect(host.plansOf('inner')[0].still).toBe(true)
+    expect(host.plansOf('#t')[0].still).toBe(false)
+  })
+
+  it('takes the scroll of the nearest window around the target that brings it into view', async () => {
+    const host = new FramedHost()
+    const plan = await actions(host).measure('#t')
+    // The target's own window cannot scroll; the outer frame's, which holds the inner frame, can.
+    expect(plan).toMatchObject({ inView: false, deltaY: 60, hoverX: 300, hoverY: 600 })
+    expect(plan?.box).toEqual({ x: 220, y: 691, width: 140, height: 42 })
+    // The inner frame's plan is asked about the target, where it is in that frame's window.
+    expect(host.plansOf('inner')[0]).toMatchObject({
+      part: { x: 120, y: 151, width: 140, height: 42 },
+      page: { x: -100, y: -540, width: 1280, height: 900 },
+    })
+    expect(host.plansOf('outer')).toEqual([])
+  })
+
+  it('does not scroll the page for what a frame that cannot scroll cuts off', async () => {
+    const host = new FramedHost()
+    host.innerPlan = { ...below, deltaY: 0 }
+    // The page could scroll, but no scroll of it shows what the outer frame cuts off.
+    expect(await actions(host).measure('#t')).toMatchObject({ inView: false, deltaY: 0 })
+    expect(host.plansOf('outer')).toEqual([])
+  })
+
+  it('scrolls the page for a target the frames show but the page does not', async () => {
+    const host = new FramedHost()
+    host.innerPlan = { ...inView }
+    const own = host.evaluate.bind(host)
+    host.evaluate = ((target: string, fn: unknown, arg: unknown) =>
+      target === 'outer' && fn === (FRAME_VIEW_JS as unknown)
+        ? { box: { x: 100, y: 540, width: 400, height: 400 }, clip: { x: 100, y: 540, width: 400, height: 360 }, scrolls: true }
+        : own(target, fn as any, arg)) as typeof host.evaluate
+    expect(await actions(host).measure('#t')).toMatchObject({ deltaY: 30 })
+    expect(host.plansOf('outer')[0]).toMatchObject({
+      part: { x: 220, y: 691, width: 140, height: 42 },
+      page: { x: 0, y: 0, width: 1280, height: 900 },
+    })
+    expect(host.plansOf('outer')[0].clip).toBeUndefined()
+  })
+
+  it('wheels in the window around the frame, over it', async () => {
+    const host = new FramedHost()
+    await actions(host).intoView('#t')
+    const wheel = host.calls.findIndex((c) => c[0] === 'wheel')
+    expect(wheel).toBeGreaterThan(0)
+    expect(host.calls.slice(0, wheel).filter((c) => c[0] === 'move').at(-1)?.slice(1, 3)).toEqual([300, 600])
+  })
+
+  it('leaves the windows around the target alone when its own window is in view or can scroll', async () => {
+    const host = new FramedHost()
+    const own = host.evaluate.bind(host)
+    host.evaluate = ((target: string, fn: unknown, arg: unknown) =>
+      target === '#t' && fn === (SCROLL_PLAN_JS as unknown) ? { ...below, deltaY: 45 } : own(target, fn as any, arg)) as typeof host.evaluate
+    expect(await actions(host).measure('#t')).toMatchObject({ deltaY: 45 })
+    expect(host.plansOf('inner')).toEqual([])
+  })
+
+  it('does not look past a frame that cuts the target off whole', async () => {
+    const host = new FramedHost()
+    const own = host.evaluate.bind(host)
+    host.evaluate = ((target: string, fn: unknown, arg: unknown) =>
+      target === 'inner' && fn === (FRAME_VIEW_JS as unknown)
+        ? { box: { x: 0, y: 0, width: 380, height: 100 }, clip: { x: 0, y: 0, width: 380, height: 100 }, scrolls: true }
+        : own(target, fn as any, arg)) as typeof host.evaluate
+    expect(await actions(host).measure('#t')).toMatchObject({ inView: false, deltaY: 0 })
+    expect(host.plansOf('inner')).toEqual([])
+    expect(host.plansOf('outer')).toEqual([])
+  })
+
+  it('misses where a frame around the target does not take the press', async () => {
+    const host = new FramedHost()
+    host.evaluate = ((own) => ((target: string, fn: unknown, arg: unknown) =>
+      target === '#t' && fn === (SCROLL_PLAN_JS as unknown) ? { ...inView } : own(target, fn as any, arg)) as typeof host.evaluate)(host.evaluate.bind(host))
+    host.hit = { outer: '<div> intercepts pointer events' }
+    await expect(actions(host).click('#t', { attempts: 1 })).rejects.toThrow(/^<div> intercepts pointer events$/)
+    expect(host.kinds()).not.toContain('click')
+    // Each frame is asked about the point where it is in the frame's own window, outermost first.
+    const [x, y] = host.calls.filter((c) => c[0] === 'move').at(-1)!.slice(1, 3) as number[]
+    const asked = host.seen.filter(([, fn]) => fn === (HIT_TEST_JS as unknown))
+    expect(asked.map(([t, , arg]) => [t, arg])).toEqual([['outer', { x, y, pressing: false }]])
+    host.hit = { inner: 'element is not at the point' }
+    host.seen.length = 0
+    await expect(actions(host).click('#t', { attempts: 1 })).rejects.toThrow(/element is not at the point/)
+    const [x2, y2] = host.calls.filter((c) => c[0] === 'move').at(-1)!.slice(1, 3) as number[]
+    expect(host.seen.filter(([, fn]) => fn === (HIT_TEST_JS as unknown)).map(([t, , arg]) => [t, arg])).toEqual([
+      ['outer', { x: x2, y: y2, pressing: false }],
+      ['inner', { x: x2 - 100, y: y2 - 540, pressing: false }],
+    ])
+  })
+
+  it('presses once every frame and the target take the point', async () => {
+    const host = new FramedHost()
+    host.evaluate = ((own) => ((target: string, fn: unknown, arg: unknown) =>
+      target === '#t' && fn === (SCROLL_PLAN_JS as unknown) ? { ...inView } : own(target, fn as any, arg)) as typeof host.evaluate)(host.evaluate.bind(host))
+    await actions(host).click('#t')
+    expect(host.kinds().filter((k) => k === 'click')).toHaveLength(1)
+    expect(host.seen.filter(([, fn]) => fn === (HIT_TEST_JS as unknown)).map(([t]) => t)).toEqual(['outer', 'inner', '#t'])
   })
 })

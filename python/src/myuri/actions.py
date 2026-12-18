@@ -36,7 +36,7 @@ import math
 from typing import Any, Callable, Dict, Generator, List, Mapping, Optional, Protocol, Sequence, Tuple, Union
 
 from .geometry import get_random_box_point, should_overshoot
-from .page_functions import HIT_TEST_JS, SCROLL_EDGE, SCROLL_PAD, SCROLL_PLAN_JS
+from .page_functions import FRAME_VIEW_JS, HIT_TEST_JS, SCROLL_EDGE, SCROLL_PAD, SCROLL_PLAN_JS
 from .plan import CLICK_RUN_MS, WheelSpec, move_with, plan_click, plan_point, plan_press, plan_type, wheel_steps, wheel_style_for
 from .rng import Rng
 from .settings import MyuriSettings, resolve_settings
@@ -73,9 +73,20 @@ def wheel_scale_from(sent: float, moved: float) -> Optional[float]:
 _BUTTONS = ("left", "right", "middle")
 
 
+def _shifted(rect: Mapping[str, float], dx: float, dy: float) -> Dict[str, float]:
+    return {**rect, "x": rect["x"] + dx, "y": rect["y"] + dy}
+
+
 class Host(Protocol):
     """What :class:`Actions` drives. Each call returns its result, or an
-    awaitable of it on an async host; ``now`` is always synchronous."""
+    awaitable of it on an async host; ``now`` is always synchronous.
+
+    A host whose targets can be in frames may also have ``frames(target)``: the
+    frame elements around the target's window, innermost first, as targets
+    ``evaluate`` takes (none for a target in the page's own window). With it,
+    what a frame around the target cuts off is not in view: it is scrolled to
+    in the window that shows it, and a press there misses. Without it, a
+    target in a frame is taken to show wherever the page does."""
 
     def move(self, x: float, y: float) -> Any: ...
     def click(self, button: str, click_count: int, hold_ms: float) -> Any:
@@ -340,20 +351,51 @@ class Actions:
         """Scroll ``target`` into view with the wheel."""
         return (yield from self._part("into_view", target))
 
+    def _around(self, target: Any, page: Optional[Dict[str, float]] = None) -> Flow:
+        """The frames around ``target``, outermost first, each as ``{frame, x,
+        y, box, clip, scrolls}`` in page px (``FRAME_VIEW_JS``): where the window holding
+        the frame element is, and the frame's own window and what shows of it.
+        None on a host that does not say. ``page`` is the page's viewport,
+        which ``clip`` is then also cut to."""
+        frames = getattr(self.host, "frames", None)
+        around: List[Dict[str, Any]] = []
+        x = y = 0.0
+        shown = page
+        for frame in reversed((yield frames(target)) if frames else ()):
+            view = yield self.host.evaluate(frame, FRAME_VIEW_JS, shown and _shifted(shown, -x, -y))
+            here = {**view, "frame": frame, "x": x, "y": y, "box": _shifted(view["box"], x, y), "clip": _shifted(view["clip"], x, y)}
+            around.append(here)
+            x, y, shown = here["box"]["x"], here["box"]["y"], here["clip"]
+        return around
+
     def measure(self, target: Any) -> Flow:
         """The scroll plan of ``target`` in page px (``SCROLL_PLAN_JS``), or
-        None when it is not visible."""
+        None when it is not visible. When nothing in the target's own window
+        brings it into view, the scroll is that of the nearest window around
+        it that does."""
         offset = yield self.host.offset(target)
         if offset is None:
             return None
         dx, dy = offset
         here = yield from self._here()
         width, height = yield self.host.viewport()
-        plan = yield self.host.evaluate(target, SCROLL_PLAN_JS, {
-            "finishPosition": self.finish_position, "pad": SCROLL_PAD, "edge": SCROLL_EDGE,
-            "fromX": here.x - dx, "fromY": here.y - dy,
-            "page": {"x": -dx, "y": -dy, "width": width, "height": height},
-        })
+        around = yield from self._around(target, {"x": 0, "y": 0, "width": width, "height": height})
+
+        def args(x: float, y: float, of: Optional[Dict[str, Any]], part: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
+            """A plan in the window at (x, y) on the page, which is that of the frame ``of``."""
+            arg: Dict[str, Any] = {
+                "finishPosition": self.finish_position, "pad": SCROLL_PAD, "edge": SCROLL_EDGE,
+                "fromX": here.x - x, "fromY": here.y - y,
+                "page": {"x": -x, "y": -y, "width": width, "height": height},
+            }
+            if of is not None:
+                arg["clip"] = _shifted(of["clip"], -x, -y)
+                arg["still"] = not of["scrolls"]
+            if part is not None:
+                arg["part"] = _shifted(part, -x, -y)
+            return arg
+
+        plan = yield self.host.evaluate(target, SCROLL_PLAN_JS, args(dx, dy, around[-1] if around else None))
         if plan is None:
             return None
         plan["hoverX"] += dx
@@ -362,6 +404,27 @@ class Actions:
             if rect is not None:
                 rect["x"] += dx
                 rect["y"] += dy
+        if plan["inView"] or abs(plan["deltaY"]) >= 1:
+            return plan
+        # Each window around the target, for the part of the target the frames
+        # inside it show at all: what a frame cuts off, only its own scroll shows.
+        part = plan["box"]
+        for i in range(len(around) - 1, -1, -1):
+            box = around[i]["box"]
+            left, top = max(part["x"], box["x"]), max(part["y"], box["y"])
+            part = {
+                "x": left, "y": top,
+                "width": min(part["x"] + part["width"], box["x"] + box["width"]) - left,
+                "height": min(part["y"] + part["height"], box["y"] + box["height"]) - top,
+            }
+            if not (part["width"] > 0 and part["height"] > 0):
+                break
+            x, y = around[i]["x"], around[i]["y"]
+            outer = yield self.host.evaluate(
+                around[i]["frame"], SCROLL_PLAN_JS, args(x, y, around[i - 1] if i else None, part))
+            if outer is not None and not outer["inView"] and abs(outer["deltaY"]) >= 1:
+                plan.update(deltaY=outer["deltaY"], hoverX=outer["hoverX"] + x, hoverY=outer["hoverY"] + y, isPage=outer["isPage"])
+                return plan
         return plan
 
     def click(
@@ -469,6 +532,12 @@ class Actions:
         offset = yield self.host.offset(target)
         if offset is None:
             return "element is not visible"
+        # A press reaches the target's window through every frame around it: one
+        # that cuts the point off, or is covered there, leaves it to what is behind.
+        for frame in (yield from self._around(target)):
+            reason = yield self.host.evaluate(frame["frame"], HIT_TEST_JS, {"x": x - frame["x"], "y": y - frame["y"], "pressing": False})
+            if reason is not None:
+                return reason
         return (yield self.host.evaluate(target, HIT_TEST_JS, {"x": x - offset[0], "y": y - offset[1], "pressing": pressing}))
 
     def _default_into_view(self, target: Any) -> Flow:

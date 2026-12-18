@@ -3,7 +3,7 @@ import pytest
 
 from myuri import RETRY_MS, WHEEL_SCALE_RANGE, Actions, Missed, make_rng
 from myuri.actions import wheel_scale_from
-from myuri.page_functions import HIT_TEST_JS, SCROLL_PLAN_JS
+from myuri.page_functions import FRAME_VIEW_JS, HIT_TEST_JS, SCROLL_PLAN_JS
 
 BOX = {"x": 100, "y": 400, "width": 120, "height": 40}
 IN_VIEW = {"inView": True, "deltaY": 0, "hoverX": 0, "hoverY": 0, "isPage": True, "region": BOX, "box": BOX, "borders": [0, 0]}
@@ -312,3 +312,167 @@ def test_keeps_the_scale_it_read_for_later_scrolls():
     sent = sum(c[2] for c in host.calls if c[0] == "wheel")
     assert a.wheel_scale == scale
     assert abs(sent * 1.32 - 1000) < 140
+
+
+CUT = {"x": 120, "y": 151, "width": 140, "height": 42}
+
+
+class FramedHost(FakeHost):
+    """A host whose target is two frames deep. The outer frame is at (100, 540)
+    of the page and 150 px tall. The inner frame is at the top of the outer
+    one's window, 250 px tall, and holds the target at y 151..193 of its
+    window: past the outer frame's edge, though on the page (y 691..733 of
+    900). Scrolling the outer frame's window, which is the inner frame
+    element's, shows it."""
+
+    def __init__(self):
+        super().__init__()
+        self.seen = []
+        self.hit = {}
+        self.views = {
+            # The outer frame's window is the page's; the inner frame fills the outer one's window.
+            "outer": {"box": {"x": 100, "y": 540, "width": 400, "height": 150}, "clip": {"x": 100, "y": 540, "width": 400, "height": 150}, "scrolls": True},
+            "inner": {"box": {"x": 0, "y": 0, "width": 380, "height": 250}, "clip": {"x": 0, "y": 0, "width": 380, "height": 150}, "scrolls": True},
+        }
+        self.plan = {
+            "#t": {**BELOW, "deltaY": 0},
+            "inner": {**BELOW, "deltaY": 60, "hoverX": 200, "hoverY": 60},
+            "outer": {**BELOW, "deltaY": 30},
+        }
+
+    def frames(self, target):
+        return ["inner", "outer"] if target == "#t" else []
+
+    def offset(self, target):
+        return (100, 540)
+
+    def viewport(self):
+        return (1280, 900)
+
+    def evaluate(self, target, fn, arg):
+        self.seen.append((target, fn, arg))
+        if fn == FRAME_VIEW_JS:
+            return {k: dict(v) if isinstance(v, dict) else v for k, v in self.views[target].items()}
+        if fn == HIT_TEST_JS:
+            return self.hit.get(target)
+        return {**self.plan[target], "region": dict(BOX) if self.plan[target]["region"] else None, "box": dict(CUT)}
+
+    def asked(self, fn, target=None):
+        return [(t, arg) for t, f, arg in self.seen if f == fn and target in (None, t)]
+
+    def plans_of(self, target):
+        return [arg for _, arg in self.asked(SCROLL_PLAN_JS, target)]
+
+
+def test_tells_each_plan_what_the_frames_around_its_window_show_of_it():
+    host = FramedHost()
+    a = actions(host)
+    a.run(a.measure("#t"))
+    assert host.asked(FRAME_VIEW_JS) == [
+        ("outer", {"x": 0, "y": 0, "width": 1280, "height": 900}),
+        ("inner", {"x": 0, "y": 0, "width": 400, "height": 150}),
+    ]
+    assert host.plans_of("#t")[0]["clip"] == {"x": 0, "y": 0, "width": 380, "height": 150}
+    assert host.plans_of("inner")[0]["clip"] == {"x": 0, "y": 0, "width": 400, "height": 150}
+
+
+def test_tells_a_plan_when_its_window_is_one_of_a_frame_that_a_wheel_does_not_scroll():
+    host = FramedHost()
+    host.views["outer"]["scrolls"] = False
+    a = actions(host)
+    a.run(a.measure("#t"))
+    # The inner frame element is in the outer frame's window.
+    assert host.plans_of("inner")[0]["still"] is True
+    assert host.plans_of("#t")[0]["still"] is False
+
+
+def test_takes_the_scroll_of_the_nearest_window_around_the_target_that_brings_it_into_view():
+    host = FramedHost()
+    a = actions(host)
+    plan = a.run(a.measure("#t"))
+    # The target's own window cannot scroll; the outer frame's, which holds the inner frame, can.
+    assert (plan["inView"], plan["deltaY"], plan["hoverX"], plan["hoverY"]) == (False, 60, 300, 600)
+    assert plan["box"] == {"x": 220, "y": 691, "width": 140, "height": 42}
+    # The inner frame's plan is asked about the target, where it is in that frame's window.
+    asked = host.plans_of("inner")[0]
+    assert asked["part"] == CUT
+    assert asked["page"] == {"x": -100, "y": -540, "width": 1280, "height": 900}
+    assert host.plans_of("outer") == []
+
+
+def test_does_not_scroll_the_page_for_what_a_frame_that_cannot_scroll_cuts_off():
+    host = FramedHost()
+    host.plan["inner"] = {**BELOW, "deltaY": 0}
+    a = actions(host)
+    plan = a.run(a.measure("#t"))
+    # The page could scroll, but no scroll of it shows what the outer frame cuts off.
+    assert (plan["inView"], plan["deltaY"]) == (False, 0)
+    assert host.plans_of("outer") == []
+
+
+def test_scrolls_the_page_for_a_target_the_frames_show_but_the_page_does_not():
+    host = FramedHost()
+    host.plan["inner"] = dict(IN_VIEW)
+    host.views["outer"] = {"box": {"x": 100, "y": 540, "width": 400, "height": 400}, "clip": {"x": 100, "y": 540, "width": 400, "height": 360}, "scrolls": True}
+    a = actions(host)
+    assert a.run(a.measure("#t"))["deltaY"] == 30
+    asked = host.plans_of("outer")[0]
+    assert asked["part"] == {"x": 220, "y": 691, "width": 140, "height": 42}
+    assert asked["page"] == {"x": 0, "y": 0, "width": 1280, "height": 900}
+    assert "clip" not in asked
+
+
+def test_wheels_in_the_window_around_the_frame_over_it():
+    host = FramedHost()
+    a = actions(host)
+    a.run(a.into_view("#t"))
+    wheel = host.kinds().index("wheel")
+    assert [c for c in host.calls[:wheel] if c[0] == "move"][-1][1:3] == (300, 600)
+
+
+def test_leaves_the_windows_around_the_target_alone_when_its_own_window_is_in_view_or_can_scroll():
+    host = FramedHost()
+    host.plan["#t"] = {**BELOW, "deltaY": 45}
+    a = actions(host)
+    assert a.run(a.measure("#t"))["deltaY"] == 45
+    assert host.plans_of("inner") == []
+
+
+def test_does_not_look_past_a_frame_that_cuts_the_target_off_whole():
+    host = FramedHost()
+    host.views["inner"] = {"box": {"x": 0, "y": 0, "width": 380, "height": 100}, "clip": {"x": 0, "y": 0, "width": 380, "height": 100}, "scrolls": True}
+    a = actions(host)
+    plan = a.run(a.measure("#t"))
+    assert (plan["inView"], plan["deltaY"]) == (False, 0)
+    assert host.plans_of("inner") == [] and host.plans_of("outer") == []
+
+
+def test_misses_where_a_frame_around_the_target_does_not_take_the_press():
+    host = FramedHost()
+    host.plan["#t"] = dict(IN_VIEW)
+    host.hit = {"outer": "<div> intercepts pointer events"}
+    a = actions(host)
+    with pytest.raises(Missed, match="^<div> intercepts pointer events$"):
+        a.run(a.click("#t", attempts=1))
+    assert "click" not in host.kinds()
+    # Each frame is asked about the point where it is in the frame's own window, outermost first.
+    _, x, y, _ = [c for c in host.calls if c[0] == "move"][-1]
+    assert host.asked(HIT_TEST_JS) == [("outer", {"x": x, "y": y, "pressing": False})]
+    host.hit = {"inner": "element is not at the point"}
+    host.seen.clear()
+    with pytest.raises(Missed, match="element is not at the point"):
+        a.run(a.click("#t", attempts=1))
+    _, x, y, _ = [c for c in host.calls if c[0] == "move"][-1]
+    assert host.asked(HIT_TEST_JS) == [
+        ("outer", {"x": x, "y": y, "pressing": False}),
+        ("inner", {"x": x - 100, "y": y - 540, "pressing": False}),
+    ]
+
+
+def test_presses_once_every_frame_and_the_target_take_the_point():
+    host = FramedHost()
+    host.plan["#t"] = dict(IN_VIEW)
+    a = actions(host)
+    a.run(a.click("#t"))
+    assert host.kinds().count("click") == 1
+    assert [t for t, _ in host.asked(HIT_TEST_JS)] == ["outer", "inner", "#t"]

@@ -84,8 +84,10 @@ export interface HitTestArgs {
  * the element's middle when `at` is null.
  */
 export const HIT_TEST_JS = (e: Element, at: HitTestArgs | null): string | null => {
-  const field = (e.closest('label') as HTMLLabelElement | null)?.control || e
-  const target = e.matches('input, textarea, select') ? e : e.closest('button, [role=button], a, [role=link]') || e
+  // A press reaches a frame's document only on the frame itself, not on a link or button around it.
+  const frame = e.localName === 'iframe' || e.localName === 'frame'
+  const field = (!frame && (e.closest('label') as HTMLLabelElement | null)?.control) || e
+  const target = frame || e.matches('input, textarea, select') ? e : e.closest('button, [role=button], a, [role=link]') || e
   if (at?.pressing && (target.matches(':disabled') || target.closest('[aria-disabled="true"]')))
     return 'element is not enabled'
   // The point is in this window; elementFromPoint takes it in the element's own frame.
@@ -116,6 +118,66 @@ export const HIT_TEST_JS = (e: Element, at: HitTestArgs | null): string | null =
     if (n === e || n === target || n === field || (n as HTMLLabelElement).control === field) return null
   }
   return hit ? `<${hit.localName}> intercepts pointer events` : 'element is not at the point'
+}
+
+export interface FrameView {
+  /** The viewport of the frame's window. */
+  box: BoundingBox
+  /** The part of it that shows; of no size when none does. */
+  clip: BoundingBox
+  /** Whether a wheel scrolls the frame's window: not one of a frame with `scrolling="no"`. */
+  scrolls: boolean
+}
+
+/**
+ * Where a frame element's window is in the window that runs this, and the
+ * part of it that shows there: its viewport less what the frame's clipping
+ * ancestors, this window's own viewport and `shown` (the part of this window
+ * that shows, when it is a frame too) cut off. What merely covers the frame is
+ * the hit test's to find.
+ */
+export const FRAME_VIEW_JS = (frame: Element, shown: BoundingBox | null): FrameView => {
+  const doc = frame.ownerDocument
+  const view = doc.defaultView as Window
+  const style = view.getComputedStyle(frame)
+  const px = (v: string) => parseFloat(v) || 0
+  const r = frame.getBoundingClientRect()
+  const x = r.x + frame.clientLeft + px(style.paddingLeft)
+  const y = r.y + frame.clientTop + px(style.paddingTop)
+  const width = Math.max(0, frame.clientWidth - px(style.paddingLeft) - px(style.paddingRight))
+  const height = Math.max(0, frame.clientHeight - px(style.paddingTop) - px(style.paddingBottom))
+  let left = x
+  let top = y
+  let right = x + width
+  let bottom = y + height
+  const cut = (l: number, t: number, r: number, b: number) => {
+    left = Math.max(left, l)
+    top = Math.max(top, t)
+    right = Math.min(right, r)
+    bottom = Math.min(bottom, b)
+  }
+  // An ancestor clips the frame when it clips its overflow and is in the
+  // frame's containing block chain: an absolutely positioned box skips its
+  // static ancestors, and a fixed one all of them. The body's overflow is the
+  // viewport's.
+  let position = style.position
+  const up = (n: Element): Element | null => n.parentElement || ((n.getRootNode() as ShadowRoot).host as Element | undefined) || null
+  for (let n = up(frame); n && n !== doc.body && n !== doc.documentElement && position !== 'fixed'; n = up(n)) {
+    const s = view.getComputedStyle(n)
+    if (position === 'absolute' && s.position === 'static') continue
+    if (s.overflowX !== 'visible' || s.overflowY !== 'visible') {
+      const b = n.getBoundingClientRect()
+      cut(b.x + n.clientLeft, b.y + n.clientTop, b.x + n.clientLeft + n.clientWidth, b.y + n.clientTop + n.clientHeight)
+    }
+    position = s.position
+  }
+  cut(0, 0, view.innerWidth, view.innerHeight)
+  if (shown) cut(shown.x, shown.y, shown.x + shown.width, shown.y + shown.height)
+  return {
+    box: { x, y, width, height },
+    clip: { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) },
+    scrolls: !/^(no|off|noscroll)$/i.test(frame.getAttribute('scrolling') || ''),
+  }
 }
 
 /** The element's border box in the viewport of the window that runs this, or null when it has no size. */

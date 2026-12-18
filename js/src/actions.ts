@@ -28,7 +28,7 @@
 
 import { getRandomBoxPoint, shouldOvershoot } from './geometry.js'
 import type { BoundingBox, Vector } from './math.js'
-import { HIT_TEST_JS, type HitTestArgs } from './page-functions.js'
+import { FRAME_VIEW_JS, type FrameView, HIT_TEST_JS, type HitTestArgs } from './page-functions.js'
 import { CLICK_RUN_MS, type KeyStep, moveWith, planClick, planPoint, planPress, planType, wheelSteps, wheelStyleFor, type WheelSpec, type WheelStep } from './plan.js'
 import type { Rng } from './rng.js'
 import { SCROLL_EDGE, SCROLL_PAD, SCROLL_PLAN_JS, type ScrollPlan, type ScrollPlanArgs } from './scroll-plan.js'
@@ -62,6 +62,14 @@ export interface Host<T = unknown> {
   evaluate<A, R>(target: T, fn: (el: any, arg: A) => R, arg: A): Awaitable<R>
   /** `[dx, dy]` from the target's window to the page, or null when the target has no element. */
   offset(target: T): Awaitable<[number, number] | null>
+  /**
+   * The frame elements around the target's window, innermost first, as
+   * targets `evaluate` takes; none for a target in the page's own window.
+   * With it, what a frame around the target cuts off is not in view: it is
+   * scrolled to in the window that shows it, and a press there misses.
+   * Without it, a target in a frame is taken to show wherever the page does.
+   */
+  frames?(target: T): Awaitable<T[]>
   /** `[width, height]` of the page. */
   viewport(): Awaitable<[number, number]>
   /** Milliseconds on a monotonic clock. */
@@ -126,6 +134,15 @@ export class Missed extends Error {
 
 /** A scroll plan, in page px. */
 export type Measured = ScrollPlan
+
+/** A frame around a target: where the window holding the frame element is on the page, and the frame's own window and what shows of it, in page px. */
+interface Around<T> extends FrameView {
+  frame: T
+  x: number
+  y: number
+}
+
+const shifted = (r: BoundingBox, dx: number, dy: number): BoundingBox => ({ ...r, x: r.x + dx, y: r.y + dy })
 
 /** Options for {@link Actions}. */
 export interface ActionsOptions<T> {
@@ -347,24 +364,75 @@ export class Actions<T = unknown> {
     return this.part('intoView', [target])
   }
 
-  /** The scroll plan of `target` in page px (`SCROLL_PLAN_JS`), or null when it is not visible. */
+  /**
+   * The frames around `target`, outermost first (`FRAME_VIEW_JS`); none on a
+   * host that does not say. `page` is the page's viewport, which `clip` is
+   * then also cut to.
+   */
+  private async around(target: T, page: BoundingBox | null = null): Promise<Around<T>[]> {
+    const frames = (await this.host.frames?.(target)) ?? []
+    const around: Around<T>[] = []
+    let x = 0
+    let y = 0
+    let shown = page
+    for (const frame of [...frames].reverse()) {
+      const view = await this.host.evaluate<BoundingBox | null, FrameView>(frame, FRAME_VIEW_JS, shown && shifted(shown, -x, -y))
+      const here: Around<T> = { ...view, frame, x, y, box: shifted(view.box, x, y), clip: shifted(view.clip, x, y) }
+      around.push(here)
+      x = here.box.x
+      y = here.box.y
+      shown = here.clip
+    }
+    return around
+  }
+
+  /**
+   * The scroll plan of `target` in page px (`SCROLL_PLAN_JS`), or null when it
+   * is not visible. When nothing in the target's own window brings it into
+   * view, the scroll is that of the nearest window around it that does.
+   */
   async measure(target: T): Promise<Measured | null> {
     const offset = await this.host.offset(target)
     if (!offset) return null
     const [dx, dy] = offset
     const here = await this.here()
     const [width, height] = await this.host.viewport()
-    const plan = await this.host.evaluate<ScrollPlanArgs, ScrollPlan | null>(target, SCROLL_PLAN_JS, {
+    const around = await this.around(target, { x: 0, y: 0, width, height })
+    // A plan in the window at (x, y) on the page, which is that of the frame `of`.
+    const args = (x: number, y: number, of?: Around<T>, part?: BoundingBox): ScrollPlanArgs => ({
       finishPosition: this.finishPosition,
       pad: SCROLL_PAD,
       edge: SCROLL_EDGE,
-      fromX: here.x - dx,
-      fromY: here.y - dy,
-      page: { x: -dx, y: -dy, width, height },
+      fromX: here.x - x,
+      fromY: here.y - y,
+      page: { x: -x, y: -y, width, height },
+      ...(of && { clip: shifted(of.clip, -x, -y), still: !of.scrolls }),
+      ...(part && { part: shifted(part, -x, -y) }),
     })
-    if (!plan) return null
-    const shift = (r: BoundingBox | null) => r && { ...r, x: r.x + dx, y: r.y + dy }
-    return { ...plan, hoverX: plan.hoverX + dx, hoverY: plan.hoverY + dy, region: shift(plan.region), box: shift(plan.box) as BoundingBox }
+    const own = await this.host.evaluate<ScrollPlanArgs, ScrollPlan | null>(target, SCROLL_PLAN_JS, args(dx, dy, around.at(-1)))
+    if (!own) return null
+    const plan: Measured = {
+      ...own,
+      hoverX: own.hoverX + dx,
+      hoverY: own.hoverY + dy,
+      region: own.region && shifted(own.region, dx, dy),
+      box: shifted(own.box, dx, dy),
+    }
+    if (plan.inView || Math.abs(plan.deltaY) >= 1) return plan
+    // Each window around the target, for the part of the target the frames
+    // inside it show at all: what a frame cuts off, only its own scroll shows.
+    let part = plan.box
+    for (let i = around.length - 1; i >= 0; i--) {
+      const { frame, x, y, box } = around[i]
+      const left = Math.max(part.x, box.x)
+      const top = Math.max(part.y, box.y)
+      part = { x: left, y: top, width: Math.min(part.x + part.width, box.x + box.width) - left, height: Math.min(part.y + part.height, box.y + box.height) - top }
+      if (!(part.width > 0 && part.height > 0)) break
+      const outer = await this.host.evaluate<ScrollPlanArgs, ScrollPlan | null>(frame, SCROLL_PLAN_JS, args(x, y, around[i - 1], part))
+      if (outer && !outer.inView && Math.abs(outer.deltaY) >= 1)
+        return { ...plan, deltaY: outer.deltaY, hoverX: outer.hoverX + x, hoverY: outer.hoverY + y, isPage: outer.isPage }
+    }
+    return plan
   }
 
   /**
@@ -459,6 +527,12 @@ export class Actions<T = unknown> {
   protected async defaultReaches(target: T, x: number, y: number, pressing: boolean): Promise<string | null> {
     const offset = await this.host.offset(target)
     if (!offset) return 'element is not visible'
+    // A press reaches the target's window through every frame around it: one
+    // that cuts the point off, or is covered there, leaves it to what is behind.
+    for (const { frame, x: fx, y: fy } of await this.around(target)) {
+      const reason = await this.host.evaluate<HitTestArgs | null, string | null>(frame, HIT_TEST_JS, { x: x - fx, y: y - fy, pressing: false })
+      if (reason) return reason
+    }
     return await this.host.evaluate<HitTestArgs | null, string | null>(target, HIT_TEST_JS, {
       x: x - offset[0],
       y: y - offset[1],

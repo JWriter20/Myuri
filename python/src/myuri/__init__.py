@@ -28,6 +28,7 @@ from .options import (
 )
 from .target_os import primary_modifier
 from .page_functions import (
+    FRAME_VIEW_JS,
     HIT_TEST_JS,
     RESOLVE_SELECTOR_JS,
     SCROLL_EDGE,
@@ -110,6 +111,7 @@ __all__ = [
     "KeyStep",
     "WheelStep",
     "SCROLL_PLAN_JS",
+    "FRAME_VIEW_JS",
     "HIT_TEST_JS",
     "RESOLVE_SELECTOR_JS",
     "on_selector",
