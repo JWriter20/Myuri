@@ -476,3 +476,58 @@ def test_presses_once_every_frame_and_the_target_take_the_point():
     a.run(a.click("#t"))
     assert host.kinds().count("click") == 1
     assert [t for t, _ in host.asked(HIT_TEST_JS)] == ["outer", "inner", "#t"]
+
+
+class ScriptHost(FakeHost):
+    """A host that can scroll a target into view from script."""
+
+    def scroll_into_view(self, target):
+        self.calls.append(("scroll_into_view", target, self.t))
+
+
+# Out of view, and no wheel brings it in: a box or frame that hides its overflow cuts it off.
+STUCK = {**BELOW, "deltaY": 0}
+
+
+def test_scrolls_a_target_no_wheel_brings_into_view_from_script_then_moves_onto_it_and_presses():
+    host = ScriptHost(plans=[STUCK, IN_VIEW])
+    a = actions(host)
+    a.run(a.click("#t"))
+    kinds = host.kinds()
+    assert kinds.count("scroll_into_view") == 1
+    assert "wheel" not in kinds
+    assert kinds.index("scroll_into_view") < kinds.index("move")
+    assert kinds.count("click") == 1
+
+
+def test_misses_without_a_press_a_target_that_is_still_cut_off_after_the_script_scroll():
+    host = ScriptHost(plans=[STUCK])
+    a = actions(host)
+    with pytest.raises(Missed, match="element is outside of the viewport or covered"):
+        a.run(a.click("#t", attempts=2))
+    assert "scroll_into_view" in host.kinds()
+    assert "click" not in host.kinds()
+
+
+def test_misses_without_a_press_a_point_that_is_still_covered_after_the_script_scroll():
+    host = ScriptHost(plans=[STUCK, IN_VIEW], hits=["<div> intercepts pointer events"])
+    a = actions(host)
+    with pytest.raises(Missed, match="intercepts pointer events"):
+        a.run(a.click("#t", attempts=1))
+    assert "click" not in host.kinds()
+
+
+def test_turns_the_wheel_not_the_script_where_a_wheel_can():
+    host = ScriptHost(plans=[BELOW, IN_VIEW])
+    a = actions(host)
+    a.run(a.click("#t"))
+    assert "wheel" in host.kinds()
+    assert "scroll_into_view" not in host.kinds()
+
+
+def test_leaves_it_out_of_view_on_a_host_that_cannot_scroll_from_script():
+    host = FakeHost(plans=[STUCK])
+    a = actions(host)
+    with pytest.raises(Missed):
+        a.run(a.click("#t", attempts=1))
+    assert host.kinds() == []

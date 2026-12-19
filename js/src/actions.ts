@@ -70,6 +70,13 @@ export interface Host<T = unknown> {
    * Without it, a target in a frame is taken to show wherever the page does.
    */
   frames?(target: T): Awaitable<T[]>
+  /**
+   * Scroll the target into view from script (Playwright's
+   * `scrollIntoViewIfNeeded`). Used only where no wheel can: a target cut off
+   * by a box or a frame that does not scroll with the wheel. Without it, such
+   * a target stays out of view and a click on it misses.
+   */
+  scrollIntoView?(target: T): Awaitable<unknown>
   /** `[width, height]` of the page. */
   viewport(): Awaitable<[number, number]>
   /** Milliseconds on a monotonic clock. */
@@ -544,7 +551,16 @@ export class Actions<T = unknown> {
     let probed = false
     for (let i = 0; i < this.scrollPasses; ) {
       const plan = await this.measure(target)
-      if (!plan || plan.inView || Math.abs(plan.deltaY) < 1) return
+      if (!plan || plan.inView) return
+      if (Math.abs(plan.deltaY) < 1) {
+        // No wheel brings it into view, in its own window or one around it.
+        // A script can still scroll what a wheel cannot (a box or frame that
+        // hides its overflow), as Playwright's own actions do.
+        if (!this.host.scrollIntoView) return
+        await this.host.scrollIntoView(target)
+        await this.landed(target)
+        return
+      }
       // Over the scroller the plan chose, so the wheel scrolls it.
       await this.part('move', [plan.hoverX, plan.hoverY])
       const probe: boolean = !probed && this.wheelScale == null && Math.abs(plan.deltaY) > WHEEL_PROBE.minPx
