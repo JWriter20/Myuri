@@ -98,13 +98,6 @@ class LocatorHost implements Host<Target> {
   }
 }
 
-/** A locator host that can also scroll from script, as a launcher on Playwright can. */
-class ScriptScrollHost extends LocatorHost {
-  scrollIntoView(target: Target) {
-    return (target as Locator).scrollIntoViewIfNeeded()
-  }
-}
-
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;')
 
 /** A frame at (`left`, `top`) of the page holding a button; the frame records each press it gets as [x, y, target]. */
@@ -128,14 +121,14 @@ const RECORD = `<script>
  * tall, with a button at y 151..193 of it: past the edge of `f`, but on the
  * page (y 451..493 of 600). Each document records what its presses land on.
  * The page is tall, so a wheel that no frame takes scrolls it. `outer` styles
- * the document of `f`, `frame` and `inner` are attributes of `f` and `g`, `wrap`
- * styles a box around `g`, and `cover` goes in the page.
+ * the document of `f`, `frame` and `inner` are attributes of `f` and `g`, and
+ * `cover` goes in the page.
  */
-const nested = ({ outer = '', frame = '', inner = '', wrap = '', top = 151, cover = '' } = {}) => `<!doctype html><html><body id="page" style="margin:0;height:3000px">${RECORD}
+const nested = ({ outer = '', frame = '', inner = '', top = 151, cover = '' } = {}) => `<!doctype html><html><body id="page" style="margin:0;height:3000px">${RECORD}
   <iframe name="f" ${frame} style="position:absolute;left:100px;top:300px;width:400px;height:150px;border:0" srcdoc="${esc(`<!doctype html><html style="${outer}"><body style="margin:0">${RECORD}
-    <div style="${wrap}"><iframe name="g" ${inner} style="display:block;width:380px;height:250px;border:0" srcdoc="${esc(`<!doctype html><html><body style="margin:0">${RECORD}
+    <iframe name="g" ${inner} style="display:block;width:380px;height:250px;border:0" srcdoc="${esc(`<!doctype html><html><body style="margin:0">${RECORD}
       <button id="target" style="position:absolute;left:120px;top:${top}px;width:140px;height:42px;padding:0;border:0"></button>
-    </body></html>`)}"></iframe></div>
+    </body></html>`)}"></iframe>
   </body></html>`)}"></iframe>
   ${cover}
 </body></html>`
@@ -182,13 +175,13 @@ describe.skipIf(!hasChromium)('a host of locators in frames (live browser)', () 
   }
 
   /** Click the button of `nested` through a locator host; what each document's presses landed on, and how far `f` scrolled. */
-  async function nestedPresses(html: string, world?: (fn: unknown) => unknown, Hosted: typeof LocatorHost = LocatorHost) {
+  async function nestedPresses(html: string, world?: (fn: unknown) => unknown) {
     const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
     try {
       await page.setContent(html)
       const target = page.frameLocator('iframe[name=f]').frameLocator('iframe[name=g]').locator('#target')
       await target.waitFor()
-      const actions = new Actions(new Hosted(page, world), makeRng(7), { os: 'windows' })
+      const actions = new Actions(new LocatorHost(page, world), makeRng(7), { os: 'windows' })
       const error = await actions.click(target, { attempts: 1 }).then(
         () => null,
         (e) => e,
@@ -226,21 +219,7 @@ describe.skipIf(!hasChromium)('a host of locators in frames (live browser)', () 
         expect(got.error).toBeInstanceOf(Missed)
         expect(got).toMatchObject({ page: [], f: [], g: [], scrolled: 0, pageScrolled: 0 })
       })
-
-      it(`scrolls the frame around ${name}, ${how}, from script on a host that can, and presses the button`, async () => {
-        const got = await nestedPresses(nested({ inner, ...fixed }), undefined, ScriptScrollHost)
-        expect(got.error).toBeNull()
-        expect(got).toMatchObject({ page: [], f: [], g: ['target'], pageScrolled: 0 })
-        expect(got.scrolled).toBeGreaterThan(43)
-      })
     }
-
-    it(`misses a button in ${name} that no scroll shows, from script or the wheel`, async () => {
-      // A box that clips its overflow cannot be scrolled at all.
-      const got = await nestedPresses(nested({ inner, wrap: 'height:150px;overflow:clip' }), undefined, ScriptScrollHost)
-      expect(got.error).toBeInstanceOf(Missed)
-      expect(got).toMatchObject({ page: [], f: [], g: [] })
-    })
 
     it(`misses a button in ${name} that the page covers`, async () => {
       const cover = '<div id="cover" style="position:absolute;left:100px;top:300px;width:400px;height:150px"></div>'

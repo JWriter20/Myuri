@@ -292,12 +292,6 @@ in the window that shows it, and a press on a point a frame cuts off or somethin
 there is a miss, not a press on the page behind. Without it, a target in a frame is taken
 to show wherever the page does.
 
-A wheel cannot scroll everything a script can: a box or a frame that hides its overflow, a
-frame with `scrolling="no"`. A host with `scrollIntoView(target)` (`scroll_into_view` in
-Python; Playwright's `scrollIntoViewIfNeeded`) has it called when no wheel brings the
-target into view, as Playwright's own actions scroll. The press is still checked, so a
-target that stays cut off or covered is a miss.
-
 ```ts
 import { Actions, makeRng } from '@jwriter20/myuri'
 
