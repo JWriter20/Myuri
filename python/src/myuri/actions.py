@@ -250,7 +250,7 @@ class Actions:
         self.speed_factor: float = settings.scroll.speed_factor
         self.speed_irregularity: float = settings.scroll.realism.speed_irregularity
         self.scroll_passes: int = SCROLL_PASSES
-        # Wheel px per page px, learned on the first scroll into view (browsers,
+        # Wheel px per page px, read from each scroll into view (browsers,
         # drivers and DPRs move the page more or less than a delta asks); None
         # until then. The default wheel part divides by it, and sizes a flick's
         # notches so it covers the page px a recorded one does.
@@ -564,12 +564,17 @@ class Actions:
             self._wheel_sent = math.nan
             yield from self._part("wheel", 0, plan["deltaY"] * WHEEL_PROBE["share"] if probe else plan["deltaY"])
             yield from self._landed(target)
-            if self.wheel_scale is None:
-                # The target moves up the page as the page scrolls down. A scroller
-                # that ran out (no move left in the plan) may have cut the scroll short.
-                after = yield from self.measure(target)
-                if after is not None and abs(after["deltaY"]) >= 1:
-                    self.wheel_scale = wheel_scale_from(self._wheel_sent, plan["box"]["y"] - after["box"]["y"])
+            # The target moves up the page as the page scrolls down. A scroller
+            # that ran out (no move left in the plan) may have cut the scroll short.
+            # Read after every scroll, not only the first: a browser that stalls
+            # mid-scroll looks landed with part of the scroll still to come, and a
+            # scale read then is too high. Kept, at 2 or more it makes every later
+            # scroll overshoot by more than it corrects, and the target never lands.
+            after = yield from self.measure(target)
+            if after is not None and abs(after["deltaY"]) >= 1:
+                read = wheel_scale_from(self._wheel_sent, plan["box"]["y"] - after["box"]["y"])
+                if read is not None:
+                    self.wheel_scale = read
             # The probe is a person's first flick, not one of the passes.
             if not probe:
                 i += 1

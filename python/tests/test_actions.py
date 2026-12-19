@@ -496,3 +496,48 @@ def test_misses_a_target_in_the_page_that_no_wheel_brings_into_view_with_no_inpu
     with pytest.raises(Missed, match="^element is outside of the viewport or covered$"):
         a.run(a.click("#t", attempts=2))
     assert host.kinds() == []
+
+
+class StallingHost(ScrollingHost):
+    """A page that stalls once, as a busy browser does: from its ``head``-th
+    wheel it takes no wheel for ``stall_ms``, then all of them at once. In
+    between it looks landed, with most of the scroll still to come."""
+
+    def __init__(self, ratio, top, head, stall_ms=300):
+        super().__init__(ratio, top)
+        self.head, self.stall_ms = head, stall_ms
+        self.frozen_until, self.late, self.seen = None, 0.0, 0
+
+    def _thaw(self):
+        if self.frozen_until is None or self.t < self.frozen_until:
+            return
+        self.scroll_y += self.late
+        self.late = 0.0
+
+    def wheel(self, dx, dy):
+        self._thaw()
+        self.seen += 1
+        if self.seen == self.head:
+            self.frozen_until = self.t + self.stall_ms
+        if self.frozen_until is not None and self.t < self.frozen_until:
+            self.calls.append(("wheel", dx, dy, self.t))
+            self.late += dy * self.ratio
+        else:
+            super().wheel(dx, dy)
+
+    def evaluate(self, target, fn, arg):
+        self._thaw()
+        return super().evaluate(target, fn, arg)
+
+
+def test_does_not_keep_the_scale_read_while_part_of_the_scroll_was_still_to_come():
+    for seed in range(1, 11):
+        # 350 px to go, and the page takes only the first two wheels before it stalls.
+        host = StallingHost(0.94, 650, 3)
+        a = actions(host, seed)
+        a.scroll_passes = 8
+        a.run(a.into_view("#t"))
+        goal = host.top - 300
+        # Read at the stall alone, the scale is 2 or more, and each scroll then overshoots by more than it corrects.
+        assert abs(host.scroll_y - goal) < 60
+        assert abs(a.wheel_scale - 1 / 0.94) < 0.05

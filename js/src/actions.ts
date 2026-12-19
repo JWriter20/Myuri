@@ -245,9 +245,9 @@ export class Actions<T = unknown> {
   speedIrregularity: number
   scrollPasses = SCROLL_PASSES
   /**
-   * Wheel px per page px, learned on the first scroll into view (browsers,
-   * drivers and DPRs move the page more or less than a delta asks); null until
-   * then. The default wheel part divides by it, and sizes a flick's notches
+   * Wheel px per page px, read from each scroll into view (browsers, drivers
+   * and DPRs move the page more or less than a delta asks); null until the
+   * first. The default wheel part divides by it, and sizes a flick's notches
    * so it covers the page px a recorded one does.
    */
   wheelScale: number | null = null
@@ -559,12 +559,14 @@ export class Actions<T = unknown> {
       this.wheelSent = NaN
       await this.part('wheel', [0, probe ? plan.deltaY * WHEEL_PROBE.share : plan.deltaY])
       await this.landed(target)
-      if (this.wheelScale == null) {
-        // The target moves up the page as the page scrolls down. A scroller
-        // that ran out (no move left in the plan) may have cut the scroll short.
-        const after = await this.measure(target)
-        if (after && Math.abs(after.deltaY) >= 1) this.wheelScale = wheelScaleFrom(this.wheelSent, plan.box.y - after.box.y)
-      }
+      // The target moves up the page as the page scrolls down. A scroller
+      // that ran out (no move left in the plan) may have cut the scroll short.
+      // Read after every scroll, not only the first: a browser that stalls
+      // mid-scroll looks landed with part of the scroll still to come, and a
+      // scale read then is too high. Kept, at 2 or more it makes every later
+      // scroll overshoot by more than it corrects, and the target never lands.
+      const after = await this.measure(target)
+      if (after && Math.abs(after.deltaY) >= 1) this.wheelScale = wheelScaleFrom(this.wheelSent, plan.box.y - after.box.y) ?? this.wheelScale
       // The probe is a person's first flick, not one of the passes.
       if (!probe) i++
     }

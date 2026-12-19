@@ -481,3 +481,51 @@ describe('Actions on a target in the page that no wheel brings into view', () =>
     expect(host.kinds()).toEqual([])
   })
 })
+
+/**
+ * A page that stalls once, as a busy browser does: from its `head`-th wheel it
+ * takes no wheel for `stallMs`, then all of them at once. In between it looks
+ * landed, with most of the scroll still to come.
+ */
+class StallingHost extends ScrollingHost {
+  private frozenUntil: number | null = null
+  private late = 0
+  private seen = 0
+  constructor(ratio: number, top: number, readonly head: number, readonly stallMs = 300) {
+    super(ratio, top)
+  }
+  private thaw() {
+    if (this.frozenUntil === null || this.t < this.frozenUntil) return
+    this.scrollY += this.late
+    this.late = 0
+  }
+  wheel(dx: number, dy: number) {
+    this.thaw()
+    this.seen += 1
+    if (this.seen === this.head) this.frozenUntil = this.t + this.stallMs
+    if (this.frozenUntil !== null && this.t < this.frozenUntil) {
+      this.calls.push(['wheel', dx, dy, this.t])
+      this.late += dy * this.ratio
+    } else super.wheel(dx, dy)
+  }
+  evaluate<A, R>(target: string, fn: (el: any, arg: A) => R, arg?: A): R {
+    this.thaw()
+    return super.evaluate(target, fn, arg)
+  }
+}
+
+describe('a browser that stalls mid-scroll', () => {
+  it('does not keep the scale read while part of the scroll was still to come', async () => {
+    for (let seed = 1; seed <= 10; seed++) {
+      // 350 px to go, and the page takes only the first two wheels before it stalls.
+      const host = new StallingHost(0.94, 650, 3)
+      const a = actions(host, seed)
+      a.scrollPasses = 8
+      await a.intoView('#t')
+      const goal = host.top - 300
+      // Read at the stall alone, the scale is 2 or more, and each scroll then overshoots by more than it corrects.
+      expect(Math.abs(host.scrollY - goal)).toBeLessThan(60)
+      expect(a.wheelScale).toBeCloseTo(1 / 0.94, 1)
+    }
+  })
+})
