@@ -533,13 +533,15 @@ class StallingHost extends ScrollingHost {
   private frozenUntil: number | null = null
   private late = 0
   private seen = 0
-  constructor(ratio: number, top: number, readonly head: number, readonly stallMs = 300) {
+  constructor(ratio: number, top: number, readonly head: number, readonly stallMs = 300, readonly max = Infinity) {
     super(ratio, top)
   }
   private thaw() {
-    if (this.frozenUntil === null || this.t < this.frozenUntil) return
-    this.scrollY += this.late
-    this.late = 0
+    if (this.frozenUntil !== null && this.t >= this.frozenUntil) {
+      this.scrollY += this.late
+      this.late = 0
+    }
+    this.scrollY = Math.min(Math.max(this.scrollY, 0), this.max)
   }
   wheel(dx: number, dy: number) {
     this.thaw()
@@ -549,10 +551,13 @@ class StallingHost extends ScrollingHost {
       this.calls.push(['wheel', dx, dy, this.t])
       this.late += dy * this.ratio
     } else super.wheel(dx, dy)
+    this.thaw()
   }
   evaluate<A, R>(target: string, fn: (el: any, arg: A) => R, arg?: A): R {
     this.thaw()
-    return super.evaluate(target, fn, arg)
+    const plan = super.evaluate(target, fn, arg) as any
+    if (fn !== (SCROLL_PLAN_JS as unknown) || this.max === Infinity) return plan
+    return { ...plan, room: plan.deltaY > 0 ? this.max - this.scrollY : this.scrollY } as R
   }
 }
 
@@ -604,6 +609,17 @@ describe('a browser that stalls mid-scroll', () => {
       // Read at the stall alone, the scale is 2 or more, and each scroll then overshoots by more than it corrects.
       expect(Math.abs(host.scrollY - goal)).toBeLessThan(60)
       expect(a.wheelScale).toBeCloseTo(1 / 0.94, 1)
+    }
+  })
+
+  it('comes back from that scale in a scroller it throws from limit to limit', async () => {
+    for (let seed = 1; seed <= 10; seed++) {
+      // The scroller ends 250 px past the goal: with the scale read at the stall, each scroll runs into a limit.
+      const host = new StallingHost(0.94, 650, 3, 300, 600)
+      const a = actions(host, seed)
+      a.scrollPasses = 8
+      await a.intoView('#t')
+      expect(Math.abs(host.scrollY - (host.top - 300))).toBeLessThan(60)
     }
   })
 })

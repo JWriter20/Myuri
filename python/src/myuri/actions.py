@@ -598,15 +598,17 @@ class Actions:
             # mid-scroll looks landed with part of the scroll still to come, and a
             # scale read then is too high. Kept, at 2 or more it makes every later
             # scroll overshoot by more than it corrects, and the target never lands.
-            # A scroll that ran into its scroller's limit gives no reading: it moved
-            # what room there was, whatever the wheel asked for.
+            # A scroll that ran into its scroller's limit moved what room there was,
+            # whatever the wheel asked for: the scale is at most what it reads, so
+            # it may lower the scale (one read at a stall swings the scroller from
+            # limit to limit) and never raises or sets it.
             after = yield from self.measure(target)
             moved = plan["box"]["y"] - after["box"]["y"] if after is not None else 0
+            read = wheel_scale_from(self._wheel_sent, moved) if after is not None and abs(after["deltaY"]) >= 1 else None
             room = plan.get("room")
-            if after is not None and abs(after["deltaY"]) >= 1 and not (room is not None and abs(moved) >= room - 1):
-                read = wheel_scale_from(self._wheel_sent, moved)
-                if read is not None:
-                    self.wheel_scale = read
+            at_limit = room is not None and abs(moved) >= room - 1
+            if read is not None and (not at_limit or (self.wheel_scale is not None and read < self.wheel_scale)):
+                self.wheel_scale = read
             # The probe is a person's first flick, not one of the passes.
             if not probe:
                 i += 1

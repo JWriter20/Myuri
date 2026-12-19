@@ -577,16 +577,17 @@ class StallingHost(ScrollingHost):
     wheel it takes no wheel for ``stall_ms``, then all of them at once. In
     between it looks landed, with most of the scroll still to come."""
 
-    def __init__(self, ratio, top, head, stall_ms=300):
+    def __init__(self, ratio, top, head, stall_ms=300, limit=None):
         super().__init__(ratio, top)
-        self.head, self.stall_ms = head, stall_ms
+        self.head, self.stall_ms, self.limit = head, stall_ms, limit
         self.frozen_until, self.late, self.seen = None, 0.0, 0
 
     def _thaw(self):
-        if self.frozen_until is None or self.t < self.frozen_until:
-            return
-        self.scroll_y += self.late
-        self.late = 0.0
+        if self.frozen_until is not None and self.t >= self.frozen_until:
+            self.scroll_y += self.late
+            self.late = 0.0
+        if self.limit is not None:
+            self.scroll_y = min(max(self.scroll_y, 0.0), self.limit)
 
     def wheel(self, dx, dy):
         self._thaw()
@@ -598,10 +599,14 @@ class StallingHost(ScrollingHost):
             self.late += dy * self.ratio
         else:
             super().wheel(dx, dy)
+        self._thaw()
 
     def evaluate(self, target, fn, arg):
         self._thaw()
-        return super().evaluate(target, fn, arg)
+        plan = super().evaluate(target, fn, arg)
+        if fn != SCROLL_PLAN_JS or self.limit is None:
+            return plan
+        return {**plan, "room": self.limit - self.scroll_y if plan["deltaY"] > 0 else self.scroll_y}
 
 
 def test_does_not_keep_the_scale_read_while_part_of_the_scroll_was_still_to_come():
@@ -615,3 +620,13 @@ def test_does_not_keep_the_scale_read_while_part_of_the_scroll_was_still_to_come
         # Read at the stall alone, the scale is 2 or more, and each scroll then overshoots by more than it corrects.
         assert abs(host.scroll_y - goal) < 60
         assert abs(a.wheel_scale - 1 / 0.94) < 0.05
+
+
+def test_comes_back_from_that_scale_in_a_scroller_it_throws_from_limit_to_limit():
+    for seed in range(1, 11):
+        # The scroller ends 250 px past the goal: with the scale read at the stall, each scroll runs into a limit.
+        host = StallingHost(0.94, 650, 3, 300, 600)
+        a = actions(host, seed)
+        a.scroll_passes = 8
+        a.run(a.into_view("#t"))
+        assert abs(host.scroll_y - (host.top - 300)) < 60

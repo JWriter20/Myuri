@@ -581,12 +581,15 @@ export class Actions<T = unknown> {
       // mid-scroll looks landed with part of the scroll still to come, and a
       // scale read then is too high. Kept, at 2 or more it makes every later
       // scroll overshoot by more than it corrects, and the target never lands.
-      // A scroll that ran into its scroller's limit gives no reading: it moved
-      // what room there was, whatever the wheel asked for.
+      // A scroll that ran into its scroller's limit moved what room there was,
+      // whatever the wheel asked for: the scale is at most what it reads, so
+      // it may lower the scale (one read at a stall swings the scroller from
+      // limit to limit) and never raises or sets it.
       const after = await this.measure(target)
       const moved = after ? plan.box.y - after.box.y : 0
-      if (after && Math.abs(after.deltaY) >= 1 && !(plan.room != null && Math.abs(moved) >= plan.room - 1))
-        this.wheelScale = wheelScaleFrom(this.wheelSent, moved) ?? this.wheelScale
+      const read = after && Math.abs(after.deltaY) >= 1 ? wheelScaleFrom(this.wheelSent, moved) : null
+      const atLimit = plan.room != null && Math.abs(moved) >= plan.room - 1
+      if (read != null && (!atLimit || (this.wheelScale != null && read < this.wheelScale))) this.wheelScale = read
       // The probe is a person's first flick, not one of the passes.
       if (!probe) i++
     }
