@@ -2,7 +2,7 @@
 import pytest
 
 from myuri import RETRY_MS, WHEEL_SCALE_RANGE, Actions, Missed, make_rng
-from myuri.actions import wheel_scale_from
+from myuri.actions import CUT_OFF, wheel_scale_from
 from myuri.page_functions import FRAME_VIEW_JS, HIT_TEST_JS, SCROLL_PLAN_JS
 
 BOX = {"x": 100, "y": 400, "width": 120, "height": 40}
@@ -406,8 +406,19 @@ def test_does_not_scroll_the_page_for_what_a_frame_that_cannot_scroll_cuts_off()
     a = actions(host)
     plan = a.run(a.measure("#t"))
     # The page could scroll, but no scroll of it shows what the outer frame cuts off.
-    assert (plan["inView"], plan["deltaY"]) == (False, 0)
+    assert (plan["inView"], plan["deltaY"], plan.get("cutOff")) == (False, 0, True)
     assert host.plans_of("outer") == []
+
+
+def test_misses_a_target_no_wheel_brings_into_view_saying_why_with_no_input_sent():
+    host = FramedHost()
+    host.plan["inner"] = {**BELOW, "deltaY": 0}
+    a = actions(host)
+    with pytest.raises(Missed) as missed:
+        a.run(a.click("#t", attempts=2))
+    assert str(missed.value) == CUT_OFF
+    # Only real input reaches a target: nothing was turned, moved or pressed.
+    assert host.kinds() == []
 
 
 def test_scrolls_the_page_for_a_target_the_frames_show_but_the_page_does_not():
@@ -476,3 +487,12 @@ def test_presses_once_every_frame_and_the_target_take_the_point():
     a.run(a.click("#t"))
     assert host.kinds().count("click") == 1
     assert [t for t, _ in host.asked(HIT_TEST_JS)] == ["outer", "inner", "#t"]
+
+
+def test_misses_a_target_in_the_page_that_no_wheel_brings_into_view_with_no_input_sent():
+    # A box that hides its overflow leaves it out of reach.
+    host = FakeHost(plans=[{**BELOW, "deltaY": 0}])
+    a = actions(host)
+    with pytest.raises(Missed, match="^element is outside of the viewport or covered$"):
+        a.run(a.click("#t", attempts=2))
+    assert host.kinds() == []

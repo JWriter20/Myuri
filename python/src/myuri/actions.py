@@ -72,6 +72,14 @@ def wheel_scale_from(sent: float, moved: float) -> Optional[float]:
 
 _BUTTONS = ("left", "right", "middle")
 
+CUT_OFF = (
+    "element is outside the visible part of its frame and no wheel can scroll it into view "
+    "(a humanized action only does what real input can; Playwright scrolls from script with humanize off)"
+)
+"""Why a click misses a target in a frame that is out of view, with nothing of
+it showing, when no wheel in its window or one around it scrolls it into view
+(the plan's ``cutOff``)."""
+
 
 def _shifted(rect: Mapping[str, float], dx: float, dy: float) -> Dict[str, float]:
     return {**rect, "x": rect["x"] + dx, "y": rect["y"] + dy}
@@ -425,6 +433,8 @@ class Actions:
             if outer is not None and not outer["inView"] and abs(outer["deltaY"]) >= 1:
                 plan.update(deltaY=outer["deltaY"], hoverX=outer["hoverX"] + x, hoverY=outer["hoverY"] + y, isPage=outer["isPage"])
                 return plan
+        if around:
+            plan["cutOff"] = True
         return plan
 
     def click(
@@ -460,7 +470,7 @@ class Actions:
                     box, (left, top) = plan["box"], plan["borders"]
                     x, y = box["x"] + left + position["x"], box["y"] + top + position["y"]
                 elif plan["region"] is None:
-                    raise Missed("element is outside of the viewport or covered")
+                    raise Missed(CUT_OFF if plan.get("cutOff") else "element is outside of the viewport or covered")
                 else:
                     x, y = yield from self._part("point", BoundingBox(**plan["region"]), attempt)
                 yield from self._part("move", x, y)

@@ -292,6 +292,11 @@ in the window that shows it, and a press on a point a frame cuts off or somethin
 there is a miss, not a press on the page behind. Without it, a target in a frame is taken
 to show wherever the page does.
 
+Humanized actions only do what real input can do: they turn the wheel, move the pointer and
+press keys, and never scroll from script or press through what covers a target. So a target
+that no wheel brings into view (its frame or box hides its overflow, or the frame says
+`scrolling="no"`) is a `Missed`, as it is out of a person's reach.
+
 ```ts
 import { Actions, makeRng } from '@jwriter20/myuri'
 

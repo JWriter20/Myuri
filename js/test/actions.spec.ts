@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { Actions, Missed, RETRY_MS, WHEEL_SCALE_RANGE, wheelScaleFrom, type Host, type Step } from '../src/actions.js'
+import { Actions, CUT_OFF, Missed, RETRY_MS, WHEEL_SCALE_RANGE, wheelScaleFrom, type Host, type Step } from '../src/actions.js'
 import { FRAME_VIEW_JS, HIT_TEST_JS } from '../src/page-functions.js'
 import { SCROLL_PLAN_JS, type ScrollPlan } from '../src/scroll-plan.js'
 import { makeRng } from '../src/rng.js'
@@ -382,8 +382,18 @@ describe('Actions on a target in frames', () => {
     const host = new FramedHost()
     host.innerPlan = { ...below, deltaY: 0 }
     // The page could scroll, but no scroll of it shows what the outer frame cuts off.
-    expect(await actions(host).measure('#t')).toMatchObject({ inView: false, deltaY: 0 })
+    expect(await actions(host).measure('#t')).toMatchObject({ inView: false, deltaY: 0, cutOff: true })
     expect(host.plansOf('outer')).toEqual([])
+  })
+
+  it('misses a target no wheel brings into view, saying why, with no input sent', async () => {
+    const host = new FramedHost()
+    host.innerPlan = { ...below, deltaY: 0 }
+    const error = await actions(host).click('#t', { attempts: 2 }).catch((e) => e)
+    expect(error).toBeInstanceOf(Missed)
+    expect(error.message).toBe(CUT_OFF)
+    // Only real input reaches a target: nothing was turned, moved or pressed.
+    expect(host.kinds()).toEqual([])
   })
 
   it('scrolls the page for a target the frames show but the page does not', async () => {
@@ -459,5 +469,15 @@ describe('Actions on a target in frames', () => {
     await actions(host).click('#t')
     expect(host.kinds().filter((k) => k === 'click')).toHaveLength(1)
     expect(host.seen.filter(([, fn]) => fn === (HIT_TEST_JS as unknown)).map(([t]) => t)).toEqual(['outer', 'inner', '#t'])
+  })
+})
+
+describe('Actions on a target in the page that no wheel brings into view', () => {
+  it('misses it with no input sent, as a box that hides its overflow leaves it out of reach', async () => {
+    const host = new FakeHost([{ ...below, deltaY: 0 }])
+    const error = await actions(host).click('#t', { attempts: 2 }).catch((e) => e)
+    expect(error).toBeInstanceOf(Missed)
+    expect(error.message).toBe('element is outside of the viewport or covered')
+    expect(host.kinds()).toEqual([])
   })
 })

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { existsSync } from 'node:fs'
 import { chromium, type Browser, type ElementHandle, type Locator, type Page } from 'playwright-core'
-import { Actions, Missed, type Button, type Host } from '../src/actions.js'
+import { Actions, CUT_OFF, Missed, type Button, type Host } from '../src/actions.js'
 import { makeRng } from '../src/rng.js'
 
 /**
@@ -121,14 +121,14 @@ const RECORD = `<script>
  * tall, with a button at y 151..193 of it: past the edge of `f`, but on the
  * page (y 451..493 of 600). Each document records what its presses land on.
  * The page is tall, so a wheel that no frame takes scrolls it. `outer` styles
- * the document of `f`, `frame` and `inner` are attributes of `f` and `g`, and
- * `cover` goes in the page.
+ * the document of `f`, `frame` and `inner` are attributes of `f` and `g`, `wrap`
+ * styles a box around `g`, and `cover` goes in the page.
  */
-const nested = ({ outer = '', frame = '', inner = '', top = 151, cover = '' } = {}) => `<!doctype html><html><body id="page" style="margin:0;height:3000px">${RECORD}
+const nested = ({ outer = '', frame = '', inner = '', wrap = '', top = 151, cover = '' } = {}) => `<!doctype html><html><body id="page" style="margin:0;height:3000px">${RECORD}
   <iframe name="f" ${frame} style="position:absolute;left:100px;top:300px;width:400px;height:150px;border:0" srcdoc="${esc(`<!doctype html><html style="${outer}"><body style="margin:0">${RECORD}
-    <iframe name="g" ${inner} style="display:block;width:380px;height:250px;border:0" srcdoc="${esc(`<!doctype html><html><body style="margin:0">${RECORD}
+    <div style="${wrap}"><iframe name="g" ${inner} style="display:block;width:380px;height:250px;border:0" srcdoc="${esc(`<!doctype html><html><body style="margin:0">${RECORD}
       <button id="target" style="position:absolute;left:120px;top:${top}px;width:140px;height:42px;padding:0;border:0"></button>
-    </body></html>`)}"></iframe>
+    </body></html>`)}"></iframe></div>
   </body></html>`)}"></iframe>
   ${cover}
 </body></html>`
@@ -217,9 +217,18 @@ describe.skipIf(!hasChromium)('a host of locators in frames (live browser)', () 
       it(`misses a button that the frame around ${name} cuts off, ${how}, and scrolls nothing`, async () => {
         const got = await nestedPresses(nested({ inner, ...fixed }))
         expect(got.error).toBeInstanceOf(Missed)
+        expect(got.error.message).toBe(CUT_OFF)
+        // A person has no wheel that shows it, so nothing is pressed and nothing scrolled, by wheel or script.
         expect(got).toMatchObject({ page: [], f: [], g: [], scrolled: 0, pageScrolled: 0 })
       })
     }
+
+    it(`misses a button in ${name} that a box clipping its overflow cuts off, and scrolls nothing`, async () => {
+      const got = await nestedPresses(nested({ inner, wrap: 'height:150px;overflow:clip' }))
+      expect(got.error).toBeInstanceOf(Missed)
+      expect(got.error.message).toBe(CUT_OFF)
+      expect(got).toMatchObject({ page: [], f: [], g: [], scrolled: 0, pageScrolled: 0 })
+    })
 
     it(`misses a button in ${name} that the page covers`, async () => {
       const cover = '<div id="cover" style="position:absolute;left:100px;top:300px;width:400px;height:150px"></div>'
@@ -233,6 +242,22 @@ describe.skipIf(!hasChromium)('a host of locators in frames (live browser)', () 
   it('scrolls the frame around a button from an isolated world', async () => {
     const got = await nestedPresses(nested(), isolated)
     expect(got).toMatchObject({ error: null, page: [], f: [], g: ['target'] })
+  })
+
+  it('misses a button in the page that a box hiding its overflow cuts off, and scrolls nothing', async () => {
+    const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
+    try {
+      await page.setContent(`<!doctype html><html><body style="margin:0;height:3000px">${RECORD}
+        <div id="box" style="position:absolute;left:100px;top:100px;width:300px;height:150px;overflow:hidden">
+          <div style="height:160px"></div><button id="target" style="width:140px;height:42px;padding:0;border:0"></button>
+        </div></body></html>`)
+      const actions = new Actions(new LocatorHost(page), makeRng(7), { os: 'windows' })
+      const error = await actions.click(page.locator('#target'), { attempts: 1 }).catch((e) => e)
+      expect(error).toBeInstanceOf(Missed)
+      expect(await page.evaluate(() => [(window as any).presses, document.querySelector('#box')!.scrollTop, scrollY])).toEqual([[], 0, 0])
+    } finally {
+      await page.close()
+    }
   })
 
   it('presses a button that fills a frame shorter than the page’s edge margins', async () => {

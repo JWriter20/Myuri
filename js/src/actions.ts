@@ -133,7 +133,14 @@ export class Missed extends Error {
 }
 
 /** A scroll plan, in page px. */
-export type Measured = ScrollPlan
+export type Measured = ScrollPlan & {
+  /** The target is in a frame, out of view, and no wheel in its window or one around it scrolls it into view. */
+  cutOff?: boolean
+}
+
+/** Why a click misses a target that is `cutOff` with nothing of it showing. */
+export const CUT_OFF =
+  'element is outside the visible part of its frame and no wheel can scroll it into view (a humanized action only does what real input can; Playwright scrolls from script with humanize off)'
 
 /** A frame around a target: where the window holding the frame element is on the page, and the frame's own window and what shows of it, in page px. */
 interface Around<T> extends FrameView {
@@ -432,7 +439,7 @@ export class Actions<T = unknown> {
       if (outer && !outer.inView && Math.abs(outer.deltaY) >= 1)
         return { ...plan, deltaY: outer.deltaY, hoverX: outer.hoverX + x, hoverY: outer.hoverY + y, isPage: outer.isPage }
     }
-    return plan
+    return around.length ? { ...plan, cutOff: true } : plan
   }
 
   /**
@@ -455,7 +462,7 @@ export class Actions<T = unknown> {
         if (position) {
           const [left, top] = plan.borders
           p = { x: plan.box.x + left + position.x, y: plan.box.y + top + position.y }
-        } else if (!plan.region) throw new Missed('element is outside of the viewport or covered')
+        } else if (!plan.region) throw new Missed(plan.cutOff ? CUT_OFF : 'element is outside of the viewport or covered')
         else p = await this.part<Vector>('point', [plan.region, attempt])
         await this.part('move', [p.x, p.y])
         if (!force) {
