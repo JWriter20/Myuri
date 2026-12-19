@@ -282,8 +282,23 @@ A host has `move`, `click(button, clickCount, holdMs)`, `down`, `up`, `wheel`, `
 `keyUp`, `insertText`, `evaluate(target, fn, arg)` (run a page function on the target's
 element), `offset(target)` (the target's window offset from the page, or null when it has
 no element), `viewport()`, `now()` (ms) and `sleep(ms)`. A target is whatever the host
-resolves: a selector, a Playwright locator. The page functions are `SCROLL_PLAN_JS` and
-`HIT_TEST_JS`; the Python package runs the same source as the JS one.
+resolves: a selector, a Playwright locator. The page functions are `SCROLL_PLAN_JS`,
+`HIT_TEST_JS` and `FRAME_VIEW_JS`; the Python package runs the same source as the JS one.
+
+A page function sees only its own window, so a host whose targets can be in frames also
+has `frames(target)`: the frame elements around the target's window, innermost first, as
+targets `evaluate` takes. With it, a target that a frame around it cuts off is scrolled to
+in the window that shows it, when a wheel scrolls that window, and a press on a point a
+frame cuts off or something covers there is a miss, not a press on the page behind. Without it, a target in a frame is taken
+to show wherever the page does.
+
+Humanized actions only do what real input can do: they turn the wheel, move the pointer and
+press keys, and never scroll from script or press through what covers a target. So a target
+that no wheel brings into view (its frame or box hides its overflow, or the frame says
+`scrolling="no"`) is a `Missed`, as it is out of a person's reach. That holds for the
+default parts. A part you replace does what you write (an `intoView` of your own can scroll
+from script), and `force: true` skips the check that the press reaches the target, so both
+are yours to keep within the rule.
 
 ```ts
 import { Actions, makeRng } from '@jwriter20/myuri'

@@ -12,6 +12,12 @@ export interface ScrollPlan {
   /** The chosen scroller is the page (drives wheel-multiplier calibration). */
   isPage: boolean
   /**
+   * How far (px) the chosen scroller can still scroll the way of `deltaY`. A
+   * scroll that moved the target this far ran into the scroller's limit, so
+   * what it moved says nothing of what a wheel px moves.
+   */
+  room?: number
+  /**
    * Visible, clickable clip of the target: element rect ∩ ancestor scroller
    * rects ∩ pinned-bar clear band. Null when nothing usable is on-screen —
    * callers must NOT move toward the element in that case (that is the
@@ -41,6 +47,23 @@ export interface ScrollPlanArgs {
    * for a plan run in a frame. Without it that window is taken to be the page's.
    */
   page?: BoundingBox
+  /**
+   * The part of that window's viewport that shows, in its coordinates, for a
+   * plan run in a frame: what the frames around it and the page leave of it
+   * (FRAME_VIEW_JS). Without it, all of the window that is on the page shows.
+   */
+  clip?: BoundingBox
+  /**
+   * The part of the element to bring into view, in that window's coordinates,
+   * in place of its whole box: for a frame element, where in the frame the
+   * target is.
+   */
+  part?: BoundingBox
+  /**
+   * A wheel does not scroll that window: its frame element, which only the
+   * window around it can read, says `scrolling="no"` (FRAME_VIEW_JS).
+   */
+  still?: boolean
 }
 
 /**
@@ -65,6 +88,11 @@ export interface ScrollPlanArgs {
  * Self-contained so it can be serialized into the page: pass it to an
  * `evaluate` with the target element, e.g. Playwright's
  * `handle.evaluate(SCROLL_PLAN_JS, args)`. Null when the element is not visible.
+ *
+ * A plan sees only its own window and the same-origin frames in it. For a
+ * target in a frame, `clip` says what shows of that window, so a target the
+ * frame's own box (or a frame around that) cuts off is not in view, and a
+ * plan for the frame element with `part` scrolls the window the frame is in.
  *
  * Coordinates are those of the window the plan runs in. That window is
  * `document.defaultView`, never `window`: in an isolated world `window` may be
@@ -104,6 +132,22 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
     !!node.ownerDocument &&
     node === node.ownerDocument.documentElement &&
     node.ownerDocument !== document
+  // Whether a wheel scrolls a document's window: not when its viewport hides
+  // overflow (the root's, or the body's where the root leaves it visible), nor
+  // in a frame that says scrolling="no". A wheel there scrolls nothing, or
+  // the window around the frame.
+  const windowScrolls = (doc: Document): boolean => {
+    if (doc === document && arg.still) return false
+    const root = styleOf(doc.documentElement).overflowY
+    const overflow = root === 'visible' && doc.body ? styleOf(doc.body).overflowY : root
+    if (overflow === 'hidden' || overflow === 'clip') return false
+    try {
+      const frame = doc.defaultView?.frameElement
+      return !(frame && /^(no|off|noscroll)$/i.test(frame.getAttribute('scrolling') || ''))
+    } catch {
+      return true // a cross-origin frame element: `still` says
+    }
+  }
   // Walk up through shadow hosts AND same-origin frame boundaries.
   const stepUp = (node: Element): Element | null => {
     if (node.parentElement) return node.parentElement
@@ -121,13 +165,23 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
   // less the page's margins. A frame's own edges take no margin: a target may
   // fill a frame shorter than the margins.
   const page = arg.page ?? { x: 0, y: 0, width: vw, height: vh }
-  const viewTop = Math.max(page.y, 0)
-  const viewBottom = Math.min(page.y + page.height, vh)
-  const viewLeft = Math.max(page.x, 0)
-  const viewRight = Math.min(page.x + page.width, vw)
-  const padTop = Math.max(page.y + arg.pad, 0)
-  const padBottom = Math.min(page.y + page.height - arg.pad, vh)
-  const elRect = rectOf(el)
+  // What shows of this window. Like a frame's own edges, the edges of a frame
+  // around it take no margin.
+  const shown = arg.clip ?? { x: 0, y: 0, width: vw, height: vh }
+  const shownTop = Math.max(shown.y, 0)
+  const shownBottom = Math.min(shown.y + shown.height, vh)
+  const shownLeft = Math.max(shown.x, 0)
+  const shownRight = Math.min(shown.x + shown.width, vw)
+  const viewTop = Math.max(page.y, shownTop)
+  const viewBottom = Math.min(page.y + page.height, shownBottom)
+  const viewLeft = Math.max(page.x, shownLeft)
+  const viewRight = Math.min(page.x + page.width, shownRight)
+  const padTop = Math.max(page.y + arg.pad, shownTop)
+  const padBottom = Math.min(page.y + page.height - arg.pad, shownBottom)
+  const part = arg.part
+  const elRect: Rect = part
+    ? { ...part, top: part.y, bottom: part.y + part.height, left: part.x, right: part.x + part.width }
+    : rectOf(el)
   const elStyle = styleOf(el)
   // Not visible, as Playwright defines it: nothing to scroll to or press.
   if (!(elRect.width > 0 && elRect.height > 0) || elStyle.visibility === 'hidden') return null
@@ -146,7 +200,7 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
       // An iframe's document scrolls through its own window — a page-step
       // scoped to the frame. Continue past it into the host document.
       const w = cur.ownerDocument.defaultView!
-      if (cur.scrollHeight > w.innerHeight + 1) chain.push(cur as HTMLElement)
+      if (cur.scrollHeight > w.innerHeight + 1 && windowScrolls(cur.ownerDocument)) chain.push(cur as HTMLElement)
       cur = stepUp(cur)
       depth++
       continue
@@ -288,8 +342,8 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
   // ancestor scroller's rect ∩ clear band ∩ viewport edges.
   let clipTop = clearTop
   let clipBottom = clearBottom
-  let clipLeft = Math.max(page.x + arg.edge, 0)
-  let clipRight = Math.min(page.x + page.width - arg.edge, vw)
+  let clipLeft = Math.max(page.x + arg.edge, shownLeft)
+  let clipRight = Math.min(page.x + page.width - arg.edge, shownRight)
   for (const c of chain) {
     const cr = scrollerRectOf(c)
     clipTop = Math.max(clipTop, cr.top)
@@ -345,11 +399,12 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
   let chosen: HTMLElement | null = null
   let chosenDelta = 0
   let chosenIsPage = false
+  let chosenRoom = 0
   let hoverTop = clearTop
   let hoverBottom = clearBottom
   let hoverLeft = viewLeft + 5
   let hoverRight = viewRight - 5
-  const steps = chain.length + (pageCanMoveTarget ? 1 : 0)
+  const steps = chain.length + (pageCanMoveTarget && windowScrolls(document) ? 1 : 0)
   for (let i = 0; i < steps; i++) {
     const isPageStep = i === chain.length
     const node = isPageStep ? (document.documentElement as HTMLElement) : chain[i]
@@ -390,6 +445,7 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
       chosen = node
       chosenDelta = delta
       chosenIsPage = isPageStep
+      chosenRoom = delta > 0 ? maxScroll - current : current
       hoverTop = bTop
       hoverBottom = bBottom
       hoverLeft = bLeft
@@ -477,6 +533,7 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
     hoverX,
     hoverY,
     isPage: chosenIsPage,
+    room: chosenRoom,
     region,
     box: { x: elRect.x, y: elRect.y, width: elRect.width, height: elRect.height },
     borders: [parseInt(elStyle.borderLeftWidth, 10), parseInt(elStyle.borderTopWidth, 10)],

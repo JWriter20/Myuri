@@ -84,7 +84,7 @@ export {
 } from './actions.js'
 
 // Page functions the actions evaluate, one source for every language (page_functions.json).
-export { RESOLVE_SELECTOR_JS, HIT_TEST_JS, onSelector, type HitTestArgs } from './page-functions.js'
+export { RESOLVE_SELECTOR_JS, HIT_TEST_JS, FRAME_VIEW_JS, onSelector, type FrameView, type HitTestArgs } from './page-functions.js'
 export {
   SCROLL_PLAN_JS,
   SCROLL_PAD,

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { existsSync } from 'node:fs'
-import { chromium, type Browser, type Locator, type Page } from 'playwright-core'
-import { Actions, type Button, type Host } from '../src/actions.js'
+import { chromium, type Browser, type ElementHandle, type Locator, type Page } from 'playwright-core'
+import { Actions, CUT_OFF, Missed, type Button, type Host } from '../src/actions.js'
 import { makeRng } from '../src/rng.js'
 
 /**
@@ -36,7 +36,9 @@ const isolated = (fn: unknown) =>
     return (${fn})(el, arg)`,
   )
 
-class LocatorHost implements Host<Locator> {
+type Target = Locator | ElementHandle
+
+class LocatorHost implements Host<Target> {
   constructor(
     readonly page: Page,
     readonly world: (fn: unknown) => unknown = (fn) => fn,
@@ -66,10 +68,17 @@ class LocatorHost implements Host<Locator> {
   insertText(text: string) {
     return this.page.keyboard.insertText(text)
   }
-  evaluate<A, R>(target: Locator, fn: (el: any, arg: A) => R, arg: A) {
-    return target.evaluate(this.world(fn) as (el: any, arg: A) => R, arg)
+  evaluate<A, R>(target: Target, fn: (el: any, arg: A) => R, arg: A) {
+    return (target as Locator).evaluate(this.world(fn) as (el: any, arg: A) => R, arg)
   }
-  async offset(target: Locator): Promise<[number, number] | null> {
+  /** The frame element of each frame from the target's up to the page. */
+  async frames(target: Target): Promise<ElementHandle[]> {
+    const frames: ElementHandle[] = []
+    const handle = await (target as Locator).elementHandle()
+    for (let frame = await handle?.ownerFrame(); frame?.parentFrame(); frame = frame.parentFrame()) frames.push(await frame.frameElement())
+    return frames
+  }
+  async offset(target: Target): Promise<[number, number] | null> {
     const box = await target.boundingBox()
     if (!box) return null
     const [x, y] = await target.evaluate((el) => {
@@ -100,6 +109,28 @@ const framed = (frame: string, button: string) => `<!doctype html><html><body st
       addEventListener('mousedown', (e) => presses.push([e.clientX, e.clientY, e.target.id || e.target.tagName]), true)
     </script>
   </body></html>`)}"></iframe>
+</body></html>`
+
+const RECORD = `<script>
+  window.presses = []
+  addEventListener('mousedown', (e) => presses.push(e.target.id || e.target.tagName), true)
+</script>`
+
+/**
+ * A page whose frame `f`, at (100, 300) and 150 px tall, holds frame `g`, 250 px
+ * tall, with a button at y 151..193 of it: past the edge of `f`, but on the
+ * page (y 451..493 of 600). Each document records what its presses land on.
+ * The page is tall, so a wheel that no frame takes scrolls it. `outer` styles
+ * the document of `f`, `frame` and `inner` are attributes of `f` and `g`, `wrap`
+ * styles a box around `g`, `held` styles `g` itself, and `cover` goes in the page.
+ */
+const nested = ({ outer = '', frame = '', inner = '', wrap = '', top = 151, cover = '', held = '' } = {}) => `<!doctype html><html><body id="page" style="margin:0;height:3000px">${RECORD}
+  <iframe name="f" ${frame} style="position:absolute;left:100px;top:300px;width:400px;height:150px;border:0" srcdoc="${esc(`<!doctype html><html style="${outer}"><body style="margin:0">${RECORD}
+    <div style="${wrap}"><iframe name="g" ${inner} style="display:block;width:380px;height:250px;border:0;${held}" srcdoc="${esc(`<!doctype html><html><body style="margin:0">${RECORD}
+      <button id="target" style="position:absolute;left:120px;top:${top}px;width:140px;height:42px;padding:0;border:0"></button>
+    </body></html>`)}"></iframe></div>
+  </body></html>`)}"></iframe>
+  ${cover}
 </body></html>`
 
 describe.skipIf(!hasChromium)('a host of locators in frames (live browser)', () => {
@@ -142,6 +173,127 @@ describe.skipIf(!hasChromium)('a host of locators in frames (live browser)', () 
       expect(y).toBeLessThanOrEqual(32)
     })
   }
+
+  /** Click the button of `nested` through a locator host; what each document's presses landed on, and how far `f` scrolled. */
+  async function nestedPresses(html: string, world?: (fn: unknown) => unknown) {
+    const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
+    try {
+      await page.setContent(html)
+      const target = page.frameLocator('iframe[name=f]').frameLocator('iframe[name=g]').locator('#target')
+      await target.waitFor()
+      const actions = new Actions(new LocatorHost(page, world), makeRng(7), { os: 'windows' })
+      const error = await actions.click(target, { attempts: 1 }).then(
+        () => null,
+        (e) => e,
+      )
+      const [top, f, g] = page.frames()
+      const presses = (frame: typeof top) => frame.evaluate(() => (window as any).presses as string[])
+      return {
+        error,
+        page: await presses(top),
+        f: await presses(f),
+        g: await presses(g),
+        scrolled: await f.evaluate(() => scrollY),
+        pageScrolled: await top.evaluate(() => scrollY),
+      }
+    } finally {
+      await page.close()
+    }
+  }
+
+  // An opaque origin: no frame can read another, as with a frame from another site.
+  for (const [name, inner] of [['a same-origin frame', ''], ['a cross-origin frame', 'sandbox="allow-scripts"']] as const) {
+    it(`scrolls the frame around ${name} to a button it cuts off, and presses the button`, async () => {
+      const got = await nestedPresses(nested({ inner }))
+      expect(got.error).toBeNull()
+      expect(got).toMatchObject({ page: [], f: [], g: ['target'], pageScrolled: 0 })
+      expect(got.scrolled).toBeGreaterThan(43)
+    })
+
+    for (const [how, fixed] of [
+      ['whose document hides its overflow', { outer: 'overflow:hidden' }],
+      ['that says scrolling="no"', { frame: 'scrolling="no"' }],
+    ] as const) {
+      it(`misses a button that the frame around ${name} cuts off, ${how}, and scrolls nothing`, async () => {
+        const got = await nestedPresses(nested({ inner, ...fixed }))
+        expect(got.error).toBeInstanceOf(Missed)
+        expect(got.error.message).toBe(CUT_OFF)
+        // A person has no wheel that shows it, so nothing is pressed and nothing scrolled, by wheel or script.
+        expect(got).toMatchObject({ page: [], f: [], g: [], scrolled: 0, pageScrolled: 0 })
+      })
+    }
+
+    it(`misses a button in ${name} that a box clipping its overflow cuts off, and scrolls nothing`, async () => {
+      const got = await nestedPresses(nested({ inner, wrap: 'height:150px;overflow:clip' }))
+      expect(got.error).toBeInstanceOf(Missed)
+      expect(got.error.message).toBe(CUT_OFF)
+      expect(got).toMatchObject({ page: [], f: [], g: [], scrolled: 0, pageScrolled: 0 })
+    })
+
+    it(`misses a button in ${name} that the page covers`, async () => {
+      const cover = '<div id="cover" style="position:absolute;left:100px;top:300px;width:400px;height:150px"></div>'
+      const got = await nestedPresses(nested({ inner, top: 20, cover }))
+      expect(got.error).toBeInstanceOf(Missed)
+      expect(got.error.message).toBe('<div> intercepts pointer events')
+      expect(got).toMatchObject({ page: [], f: [], g: [] })
+    })
+  }
+
+  it('scrolls to a button below a box that clips its overflow sideways only', async () => {
+    // `overflow-x: clip` leaves what is below the 150 px box showing, so the frame's scroll shows the button.
+    const got = await nestedPresses(nested({ wrap: 'height:150px;overflow-x:clip' }))
+    expect(got.error).toBeNull()
+    expect(got).toMatchObject({ page: [], f: [], g: ['target'], pageScrolled: 0 })
+    expect(got.scrolled).toBeGreaterThan(43)
+  })
+
+  // A fixed frame is held by the viewport, and no box around it clips it, but for a box that holds fixed boxes.
+  it('presses a button in a fixed frame below a box that hides its overflow', async () => {
+    const got = await nestedPresses(nested({ top: 105, held: 'position:fixed;left:0;top:0', wrap: 'height:100px;overflow:hidden' }))
+    expect(got).toMatchObject({ error: null, page: [], f: [], g: ['target'], scrolled: 0, pageScrolled: 0 })
+  })
+
+  for (const [how, holds] of [
+    ['a transform', 'transform:translateX(0)'],
+    ['a filter', 'filter:opacity(1)'],
+    ['paint containment', 'contain:paint'],
+  ] as const) {
+    it(`misses a button in a fixed frame that a box with ${how} cuts off, and sends no input`, async () => {
+      const got = await nestedPresses(nested({ top: 105, held: 'position:fixed;left:0;top:0', wrap: `height:100px;overflow:hidden;${holds}` }))
+      expect(got.error).toBeInstanceOf(Missed)
+      expect(got.error.message).toBe(CUT_OFF)
+      expect(got).toMatchObject({ page: [], f: [], g: [], scrolled: 0, pageScrolled: 0 })
+    })
+  }
+
+  it('misses a button in a frame that a box leaves no width, and scrolls nothing', async () => {
+    // The frame around could scroll down to the button's rows, but no wheel shows its columns.
+    const got = await nestedPresses(nested({ wrap: 'width:0;overflow:hidden' }))
+    expect(got.error).toBeInstanceOf(Missed)
+    expect(got.error.message).toBe(CUT_OFF)
+    expect(got).toMatchObject({ page: [], f: [], g: [], scrolled: 0, pageScrolled: 0 })
+  })
+
+  it('scrolls the frame around a button from an isolated world', async () => {
+    const got = await nestedPresses(nested(), isolated)
+    expect(got).toMatchObject({ error: null, page: [], f: [], g: ['target'] })
+  })
+
+  it('misses a button in the page that a box hiding its overflow cuts off, and scrolls nothing', async () => {
+    const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
+    try {
+      await page.setContent(`<!doctype html><html><body style="margin:0;height:3000px">${RECORD}
+        <div id="box" style="position:absolute;left:100px;top:100px;width:300px;height:150px;overflow:hidden">
+          <div style="height:160px"></div><button id="target" style="width:140px;height:42px;padding:0;border:0"></button>
+        </div></body></html>`)
+      const actions = new Actions(new LocatorHost(page), makeRng(7), { os: 'windows' })
+      const error = await actions.click(page.locator('#target'), { attempts: 1 }).catch((e) => e)
+      expect(error).toBeInstanceOf(Missed)
+      expect(await page.evaluate(() => [(window as any).presses, document.querySelector('#box')!.scrollTop, scrollY])).toEqual([[], 0, 0])
+    } finally {
+      await page.close()
+    }
+  })
 
   it('presses a button that fills a frame shorter than the page’s edge margins', async () => {
     const presses = await pressesOf(framed('left:200px;top:150px;width:300px;height:40px', 'left:0;top:0;width:40px;height:40px'))

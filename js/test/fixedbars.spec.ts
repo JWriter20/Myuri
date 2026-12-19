@@ -163,6 +163,35 @@ describe.skipIf(!hasChromium)('fixed-bar obstruction (live browser)', () => {
     await page.close()
   })
 
+  it('clicks the last option when the browser stalls mid-scroll', async () => {
+    // A busy browser took the first wheels of the scroll and the rest 300 ms
+    // late. In between the pane looked landed a third of the way, and the
+    // wheel scale read then (2.45 wheel px a page px, where 1.06 is true) made
+    // every later scroll overshoot: the pane swung end to end until the click
+    // timed out.
+    const page = await setupPage()
+    const inner = fromPlaywright(page)
+    let wheels = 0
+    const driver: Driver = {
+      ...inner,
+      wheel: async (dx: number, dy: number) => {
+        wheels += 1
+        if (wheels > 6 && wheels <= 17) setTimeout(() => inner.wheel(dx, dy).catch(() => {}), 300)
+        else await inner.wheel(dx, dy)
+      },
+    }
+    const cursor = createCursor({ driver, seed: 99, start: { x: 200, y: 200 } })
+
+    await cursor.click('#opt-6', { timeout: 5000 })
+
+    const clicked = await page.evaluate(() => (window as unknown as { __clicked: string[] }).__clicked)
+    expect(clicked).toEqual(['opt-6'])
+    // A scroll or two to correct, not a swing that never settles.
+    expect(wheels).toBeLessThan(120)
+
+    await page.close()
+  })
+
   it('fails fast without edge-riding when the target truly cannot be revealed', async () => {
     page = await browser.newPage({ viewport: { width: 800, height: 600 } })
     // A fixed, NON-scrollable pane clipped by the footer: the target below the
