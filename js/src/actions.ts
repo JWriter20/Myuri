@@ -150,6 +150,15 @@ interface Around<T> extends FrameView {
 }
 
 const shifted = (r: BoundingBox, dx: number, dy: number): BoundingBox => ({ ...r, x: r.x + dx, y: r.y + dy })
+/** What two boxes share; a width or height of 0 or less when they share nothing. */
+const common = (a: BoundingBox, b: BoundingBox): BoundingBox => {
+  const x = Math.max(a.x, b.x)
+  const y = Math.max(a.y, b.y)
+  return { x, y, width: Math.min(a.x + a.width, b.x + b.width) - x, height: Math.min(a.y + a.height, b.y + b.height) - y }
+}
+/** The least width and height (px) of a part to press, as SCROLL_PLAN_JS takes for its region. */
+const USABLE = 6
+const usable = (r: BoundingBox): boolean => r.width >= USABLE && r.height >= USABLE
 
 /** Options for {@link Actions}. */
 export interface ActionsOptions<T> {
@@ -425,21 +434,28 @@ export class Actions<T = unknown> {
       region: own.region && shifted(own.region, dx, dy),
       box: shifted(own.box, dx, dy),
     }
-    if (plan.inView || Math.abs(plan.deltaY) >= 1) return plan
+    const last = around.at(-1)
+    if (!last) return plan
+    // A wheel moves the target up or down, so the columns the frames show stay
+    // as they are: a target outside of them is not scrolled for, in any window.
+    const narrow = !plan.inView && common(plan.box, last.clip).width < USABLE
+    if (!narrow && (plan.inView || Math.abs(plan.deltaY) >= 1)) return plan
     // Each window around the target, for the part of the target the frames
     // inside it show at all: what a frame cuts off, only its own scroll shows.
     let part = plan.box
     for (let i = around.length - 1; i >= 0; i--) {
       const { frame, x, y, box } = around[i]
-      const left = Math.max(part.x, box.x)
-      const top = Math.max(part.y, box.y)
-      part = { x: left, y: top, width: Math.min(part.x + part.width, box.x + box.width) - left, height: Math.min(part.y + part.height, box.y + box.height) - top }
+      part = common(part, box)
       if (!(part.width > 0 && part.height > 0)) break
+      if (narrow) continue
       const outer = await this.host.evaluate<ScrollPlanArgs, ScrollPlan | null>(frame, SCROLL_PLAN_JS, args(x, y, around[i - 1], part))
       if (outer && !outer.inView && Math.abs(outer.deltaY) >= 1)
-        return { ...plan, deltaY: outer.deltaY, hoverX: outer.hoverX + x, hoverY: outer.hoverY + y, isPage: outer.isPage }
+        return { ...plan, deltaY: outer.deltaY, hoverX: outer.hoverX + x, hoverY: outer.hoverY + y, isPage: outer.isPage, room: outer.room }
     }
-    return around.length ? { ...plan, cutOff: true } : plan
+    // Cut off: a frame's window leaves no part of the target to press, or what
+    // is around a frame clips it where the page itself would show it.
+    const cutOff = !usable(part) || (!usable(common(plan.box, last.clip)) && usable(common(plan.box, { x: 0, y: 0, width, height })))
+    return { ...plan, ...(narrow && { deltaY: 0 }), ...(cutOff && { cutOff }) }
   }
 
   /**
@@ -565,8 +581,12 @@ export class Actions<T = unknown> {
       // mid-scroll looks landed with part of the scroll still to come, and a
       // scale read then is too high. Kept, at 2 or more it makes every later
       // scroll overshoot by more than it corrects, and the target never lands.
+      // A scroll that ran into its scroller's limit gives no reading: it moved
+      // what room there was, whatever the wheel asked for.
       const after = await this.measure(target)
-      if (after && Math.abs(after.deltaY) >= 1) this.wheelScale = wheelScaleFrom(this.wheelSent, plan.box.y - after.box.y) ?? this.wheelScale
+      const moved = after ? plan.box.y - after.box.y : 0
+      if (after && Math.abs(after.deltaY) >= 1 && !(plan.room != null && Math.abs(moved) >= plan.room - 1))
+        this.wheelScale = wheelScaleFrom(this.wheelSent, moved) ?? this.wheelScale
       // The probe is a person's first flick, not one of the passes.
       if (!probe) i++
     }

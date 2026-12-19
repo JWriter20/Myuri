@@ -424,13 +424,52 @@ def test_misses_a_target_no_wheel_brings_into_view_saying_why_with_no_input_sent
 def test_scrolls_the_page_for_a_target_the_frames_show_but_the_page_does_not():
     host = FramedHost()
     host.plan["inner"] = dict(IN_VIEW)
+    # Both frames show the target (y 151..193 of the inner one); the page ends at y 900, above its edge margin.
     host.views["outer"] = {"box": {"x": 100, "y": 540, "width": 400, "height": 400}, "clip": {"x": 100, "y": 540, "width": 400, "height": 360}, "scrolls": True}
+    host.views["inner"]["clip"]["height"] = 250
     a = actions(host)
     assert a.run(a.measure("#t"))["deltaY"] == 30
     asked = host.plans_of("outer")[0]
     assert asked["part"] == {"x": 220, "y": 691, "width": 140, "height": 42}
     assert asked["page"] == {"x": 0, "y": 0, "width": 1280, "height": 900}
     assert "clip" not in asked
+
+
+def shown():
+    """A FramedHost whose frames are tall enough to show the target."""
+    host = FramedHost()
+    host.views["outer"]["box"]["height"] = host.views["outer"]["clip"]["height"] = 300
+    host.views["inner"]["clip"]["height"] = 250
+    return host
+
+
+def test_turns_no_wheel_for_a_target_in_columns_that_a_frame_does_not_show():
+    # The inner frame's window could scroll, but what is around the frame leaves it no width.
+    host = shown()
+    host.views["inner"]["clip"]["width"] = 0
+    host.plan["#t"] = {**BELOW, "deltaY": 80}
+    a = actions(host)
+    plan = a.run(a.measure("#t"))
+    assert (plan["inView"], plan["deltaY"], plan.get("cutOff")) == (False, 0, True)
+    assert host.plans_of("inner") == [] and host.plans_of("outer") == []
+    with pytest.raises(Missed) as error:
+        a.run(a.click("#t", attempts=2))
+    assert str(error.value) == CUT_OFF
+    assert host.kinds() == []
+
+
+def test_does_not_say_a_frame_cuts_off_a_target_that_the_frames_show():
+    # The frames show all of the target; it has no part to press for another reason (something covers it).
+    host = shown()
+    host.plan["inner"] = {**BELOW, "deltaY": 0}
+    host.plan["outer"] = {**BELOW, "deltaY": 0}
+    a = actions(host)
+    plan = a.run(a.measure("#t"))
+    assert (plan["inView"], plan["deltaY"], plan["region"]) == (False, 0, None)
+    assert "cutOff" not in plan
+    with pytest.raises(Missed) as error:
+        a.run(a.click("#t", attempts=2))
+    assert str(error.value) == "element is outside of the viewport or covered"
 
 
 def test_wheels_in_the_window_around_the_frame_over_it():
@@ -496,6 +535,41 @@ def test_misses_a_target_in_the_page_that_no_wheel_brings_into_view_with_no_inpu
     with pytest.raises(Missed, match="^element is outside of the viewport or covered$"):
         a.run(a.click("#t", attempts=2))
     assert host.kinds() == []
+
+
+class EndingHost(ScrollingHost):
+    """A page whose scroller ends at ``limit``, with the target still below:
+    the plan says what room the scroller has."""
+
+    def __init__(self, ratio, top, limit):
+        super().__init__(ratio, top)
+        self.limit = limit
+
+    def wheel(self, dx, dy):
+        super().wheel(dx, dy)
+        self.scroll_y = min(self.scroll_y, self.limit)
+
+    def evaluate(self, target, fn, arg):
+        plan = super().evaluate(target, fn, arg)
+        return {**plan, "room": self.limit - self.scroll_y} if fn == SCROLL_PLAN_JS else plan
+
+
+def test_a_scroll_that_runs_into_its_scrollers_limit_gives_no_reading_of_the_wheel_scale():
+    for seed in range(1, 11):
+        # 350 px to go and 100 px of room: the scroll moves 100 px whatever the wheel sent.
+        host = EndingHost(0.94, 650, 100)
+        a = actions(host, seed)
+        a.run(a.into_view("#t"))
+        assert host.scroll_y == 100
+        # Read from that scroll, the scale is some 3 wheel px a page px, and every later scroll is three times too long.
+        assert a.wheel_scale is None
+
+
+def test_reads_the_scale_from_a_scroll_that_stops_short_of_the_limit():
+    host = EndingHost(0.94, 2200, 5000)
+    a = actions(host, 3)
+    a.run(a.into_view("#t"))
+    assert abs(a.wheel_scale - 1 / 0.94) < 0.05
 
 
 class StallingHost(ScrollingHost):

@@ -12,6 +12,12 @@ export interface ScrollPlan {
   /** The chosen scroller is the page (drives wheel-multiplier calibration). */
   isPage: boolean
   /**
+   * How far (px) the chosen scroller can still scroll the way of `deltaY`. A
+   * scroll that moved the target this far ran into the scroller's limit, so
+   * what it moved says nothing of what a wheel px moves.
+   */
+  room?: number
+  /**
    * Visible, clickable clip of the target: element rect ∩ ancestor scroller
    * rects ∩ pinned-bar clear band. Null when nothing usable is on-screen —
    * callers must NOT move toward the element in that case (that is the
@@ -393,6 +399,7 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
   let chosen: HTMLElement | null = null
   let chosenDelta = 0
   let chosenIsPage = false
+  let chosenRoom = 0
   let hoverTop = clearTop
   let hoverBottom = clearBottom
   let hoverLeft = viewLeft + 5
@@ -438,6 +445,7 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
       chosen = node
       chosenDelta = delta
       chosenIsPage = isPageStep
+      chosenRoom = delta > 0 ? maxScroll - current : current
       hoverTop = bTop
       hoverBottom = bBottom
       hoverLeft = bLeft
@@ -525,6 +533,7 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
     hoverX,
     hoverY,
     isPage: chosenIsPage,
+    room: chosenRoom,
     region,
     box: { x: elRect.x, y: elRect.y, width: elRect.width, height: elRect.height },
     borders: [parseInt(elStyle.borderLeftWidth, 10), parseInt(elStyle.borderTopWidth, 10)],

@@ -122,11 +122,11 @@ const RECORD = `<script>
  * page (y 451..493 of 600). Each document records what its presses land on.
  * The page is tall, so a wheel that no frame takes scrolls it. `outer` styles
  * the document of `f`, `frame` and `inner` are attributes of `f` and `g`, `wrap`
- * styles a box around `g`, and `cover` goes in the page.
+ * styles a box around `g`, `held` styles `g` itself, and `cover` goes in the page.
  */
-const nested = ({ outer = '', frame = '', inner = '', wrap = '', top = 151, cover = '' } = {}) => `<!doctype html><html><body id="page" style="margin:0;height:3000px">${RECORD}
+const nested = ({ outer = '', frame = '', inner = '', wrap = '', top = 151, cover = '', held = '' } = {}) => `<!doctype html><html><body id="page" style="margin:0;height:3000px">${RECORD}
   <iframe name="f" ${frame} style="position:absolute;left:100px;top:300px;width:400px;height:150px;border:0" srcdoc="${esc(`<!doctype html><html style="${outer}"><body style="margin:0">${RECORD}
-    <div style="${wrap}"><iframe name="g" ${inner} style="display:block;width:380px;height:250px;border:0" srcdoc="${esc(`<!doctype html><html><body style="margin:0">${RECORD}
+    <div style="${wrap}"><iframe name="g" ${inner} style="display:block;width:380px;height:250px;border:0;${held}" srcdoc="${esc(`<!doctype html><html><body style="margin:0">${RECORD}
       <button id="target" style="position:absolute;left:120px;top:${top}px;width:140px;height:42px;padding:0;border:0"></button>
     </body></html>`)}"></iframe></div>
   </body></html>`)}"></iframe>
@@ -238,6 +238,41 @@ describe.skipIf(!hasChromium)('a host of locators in frames (live browser)', () 
       expect(got).toMatchObject({ page: [], f: [], g: [] })
     })
   }
+
+  it('scrolls to a button below a box that clips its overflow sideways only', async () => {
+    // `overflow-x: clip` leaves what is below the 150 px box showing, so the frame's scroll shows the button.
+    const got = await nestedPresses(nested({ wrap: 'height:150px;overflow-x:clip' }))
+    expect(got.error).toBeNull()
+    expect(got).toMatchObject({ page: [], f: [], g: ['target'], pageScrolled: 0 })
+    expect(got.scrolled).toBeGreaterThan(43)
+  })
+
+  // A fixed frame is held by the viewport, and no box around it clips it, but for a box that holds fixed boxes.
+  it('presses a button in a fixed frame below a box that hides its overflow', async () => {
+    const got = await nestedPresses(nested({ top: 105, held: 'position:fixed;left:0;top:0', wrap: 'height:100px;overflow:hidden' }))
+    expect(got).toMatchObject({ error: null, page: [], f: [], g: ['target'], scrolled: 0, pageScrolled: 0 })
+  })
+
+  for (const [how, holds] of [
+    ['a transform', 'transform:translateX(0)'],
+    ['a filter', 'filter:opacity(1)'],
+    ['paint containment', 'contain:paint'],
+  ] as const) {
+    it(`misses a button in a fixed frame that a box with ${how} cuts off, and sends no input`, async () => {
+      const got = await nestedPresses(nested({ top: 105, held: 'position:fixed;left:0;top:0', wrap: `height:100px;overflow:hidden;${holds}` }))
+      expect(got.error).toBeInstanceOf(Missed)
+      expect(got.error.message).toBe(CUT_OFF)
+      expect(got).toMatchObject({ page: [], f: [], g: [], scrolled: 0, pageScrolled: 0 })
+    })
+  }
+
+  it('misses a button in a frame that a box leaves no width, and scrolls nothing', async () => {
+    // The frame around could scroll down to the button's rows, but no wheel shows its columns.
+    const got = await nestedPresses(nested({ wrap: 'width:0;overflow:hidden' }))
+    expect(got.error).toBeInstanceOf(Missed)
+    expect(got.error.message).toBe(CUT_OFF)
+    expect(got).toMatchObject({ page: [], f: [], g: [], scrolled: 0, pageScrolled: 0 })
+  })
 
   it('scrolls the frame around a button from an isolated world', async () => {
     const got = await nestedPresses(nested(), isolated)

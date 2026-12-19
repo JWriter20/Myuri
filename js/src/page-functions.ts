@@ -157,17 +157,38 @@ export const FRAME_VIEW_JS = (frame: Element, shown: BoundingBox | null): FrameV
     bottom = Math.min(bottom, b)
   }
   // An ancestor clips the frame when it clips its overflow and is in the
-  // frame's containing block chain: an absolutely positioned box skips its
-  // static ancestors, and a fixed one all of them. The body's overflow is the
-  // viewport's.
+  // frame's containing block chain. An absolutely positioned box skips its
+  // static ancestors, and a fixed one all of them, but for an ancestor that
+  // holds fixed boxes too: one with a transform, a filter, a perspective or
+  // containment. Each axis clips on its own (`overflow-x: clip` leaves the
+  // other axis showing), and paint containment clips both. The body's overflow
+  // is the viewport's.
   let position = style.position
   const up = (n: Element): Element | null => n.parentElement || ((n.getRootNode() as ShadowRoot).host as Element | undefined) || null
-  for (let n = up(frame); n && n !== doc.body && n !== doc.documentElement && position !== 'fixed'; n = up(n)) {
+  const set = (v: string | undefined) => !!v && v !== 'none' && v !== 'normal'
+  const contains = (s: CSSStyleDeclaration, what: RegExp) => what.test(s.contain || '')
+  const holdsFixed = (s: CSSStyleDeclaration) =>
+    set(s.transform) ||
+    set(s.perspective) ||
+    set(s.filter) ||
+    set((s as any).backdropFilter) ||
+    set((s as any).translate) ||
+    set((s as any).rotate) ||
+    set((s as any).scale) ||
+    set((s as any).containerType) ||
+    contains(s, /layout|paint|strict|content/) ||
+    /transform|perspective|filter|translate|rotate|scale/.test(s.willChange || '')
+  for (let n = up(frame); n && n !== doc.body && n !== doc.documentElement; n = up(n)) {
     const s = view.getComputedStyle(n)
-    if (position === 'absolute' && s.position === 'static') continue
-    if (s.overflowX !== 'visible' || s.overflowY !== 'visible') {
+    if (!holdsFixed(s) && (position === 'fixed' || (position === 'absolute' && s.position === 'static'))) continue
+    const paint = contains(s, /paint|strict|content/)
+    const clipX = paint || s.overflowX !== 'visible'
+    const clipY = paint || s.overflowY !== 'visible'
+    if (clipX || clipY) {
       const b = n.getBoundingClientRect()
-      cut(b.x + n.clientLeft, b.y + n.clientTop, b.x + n.clientLeft + n.clientWidth, b.y + n.clientTop + n.clientHeight)
+      const l = b.x + n.clientLeft
+      const t = b.y + n.clientTop
+      cut(clipX ? l : -Infinity, clipY ? t : -Infinity, clipX ? l + n.clientWidth : Infinity, clipY ? t + n.clientHeight : Infinity)
     }
     position = s.position
   }

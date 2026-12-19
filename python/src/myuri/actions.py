@@ -85,6 +85,24 @@ def _shifted(rect: Mapping[str, float], dx: float, dy: float) -> Dict[str, float
     return {**rect, "x": rect["x"] + dx, "y": rect["y"] + dy}
 
 
+def _common(a: Mapping[str, float], b: Mapping[str, float]) -> Dict[str, float]:
+    """What two boxes share; a width or height of 0 or less when they share nothing."""
+    x, y = max(a["x"], b["x"]), max(a["y"], b["y"])
+    return {
+        "x": x, "y": y,
+        "width": min(a["x"] + a["width"], b["x"] + b["width"]) - x,
+        "height": min(a["y"] + a["height"], b["y"] + b["height"]) - y,
+    }
+
+
+# The least width and height (px) of a part to press, as SCROLL_PLAN_JS takes for its region.
+USABLE = 6
+
+
+def _usable(rect: Mapping[str, float]) -> bool:
+    return rect["width"] >= USABLE and rect["height"] >= USABLE
+
+
 class Host(Protocol):
     """What :class:`Actions` drives. Each call returns its result, or an
     awaitable of it on an async host; ``now`` is always synchronous.
@@ -412,28 +430,38 @@ class Actions:
             if rect is not None:
                 rect["x"] += dx
                 rect["y"] += dy
-        if plan["inView"] or abs(plan["deltaY"]) >= 1:
+        if not around:
+            return plan
+        clip = around[-1]["clip"]
+        # A wheel moves the target up or down, so the columns the frames show stay
+        # as they are: a target outside of them is not scrolled for, in any window.
+        narrow = not plan["inView"] and _common(plan["box"], clip)["width"] < USABLE
+        if not narrow and (plan["inView"] or abs(plan["deltaY"]) >= 1):
             return plan
         # Each window around the target, for the part of the target the frames
         # inside it show at all: what a frame cuts off, only its own scroll shows.
         part = plan["box"]
         for i in range(len(around) - 1, -1, -1):
             box = around[i]["box"]
-            left, top = max(part["x"], box["x"]), max(part["y"], box["y"])
-            part = {
-                "x": left, "y": top,
-                "width": min(part["x"] + part["width"], box["x"] + box["width"]) - left,
-                "height": min(part["y"] + part["height"], box["y"] + box["height"]) - top,
-            }
+            part = _common(part, box)
             if not (part["width"] > 0 and part["height"] > 0):
                 break
+            if narrow:
+                continue
             x, y = around[i]["x"], around[i]["y"]
             outer = yield self.host.evaluate(
                 around[i]["frame"], SCROLL_PLAN_JS, args(x, y, around[i - 1] if i else None, part))
             if outer is not None and not outer["inView"] and abs(outer["deltaY"]) >= 1:
-                plan.update(deltaY=outer["deltaY"], hoverX=outer["hoverX"] + x, hoverY=outer["hoverY"] + y, isPage=outer["isPage"])
+                plan.update(
+                    deltaY=outer["deltaY"], hoverX=outer["hoverX"] + x, hoverY=outer["hoverY"] + y,
+                    isPage=outer["isPage"], room=outer.get("room"))
                 return plan
-        if around:
+        if narrow:
+            plan["deltaY"] = 0
+        # Cut off: a frame's window leaves no part of the target to press, or what
+        # is around a frame clips it where the page itself would show it.
+        on_page = _common(plan["box"], {"x": 0, "y": 0, "width": width, "height": height})
+        if not _usable(part) or (not _usable(_common(plan["box"], clip)) and _usable(on_page)):
             plan["cutOff"] = True
         return plan
 
@@ -570,9 +598,13 @@ class Actions:
             # mid-scroll looks landed with part of the scroll still to come, and a
             # scale read then is too high. Kept, at 2 or more it makes every later
             # scroll overshoot by more than it corrects, and the target never lands.
+            # A scroll that ran into its scroller's limit gives no reading: it moved
+            # what room there was, whatever the wheel asked for.
             after = yield from self.measure(target)
-            if after is not None and abs(after["deltaY"]) >= 1:
-                read = wheel_scale_from(self._wheel_sent, plan["box"]["y"] - after["box"]["y"])
+            moved = plan["box"]["y"] - after["box"]["y"] if after is not None else 0
+            room = plan.get("room")
+            if after is not None and abs(after["deltaY"]) >= 1 and not (room is not None and abs(moved) >= room - 1):
+                read = wheel_scale_from(self._wheel_sent, moved)
                 if read is not None:
                     self.wheel_scale = read
             # The probe is a person's first flick, not one of the passes.

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { Actions, CUT_OFF, Missed, RETRY_MS, WHEEL_SCALE_RANGE, wheelScaleFrom, type Host, type Step } from '../src/actions.js'
-import { FRAME_VIEW_JS, HIT_TEST_JS } from '../src/page-functions.js'
+import { FRAME_VIEW_JS, HIT_TEST_JS, type FrameView } from '../src/page-functions.js'
 import { SCROLL_PLAN_JS, type ScrollPlan } from '../src/scroll-plan.js'
 import { makeRng } from '../src/rng.js'
 
@@ -400,16 +400,58 @@ describe('Actions on a target in frames', () => {
     const host = new FramedHost()
     host.innerPlan = { ...inView }
     const own = host.evaluate.bind(host)
+    // Both frames show the target (y 151..193 of the inner one); the page ends at y 900, above its edge margin.
     host.evaluate = ((target: string, fn: unknown, arg: unknown) =>
-      target === 'outer' && fn === (FRAME_VIEW_JS as unknown)
-        ? { box: { x: 100, y: 540, width: 400, height: 400 }, clip: { x: 100, y: 540, width: 400, height: 360 }, scrolls: true }
-        : own(target, fn as any, arg)) as typeof host.evaluate
+      fn !== (FRAME_VIEW_JS as unknown)
+        ? own(target, fn as any, arg)
+        : target === 'outer'
+          ? { box: { x: 100, y: 540, width: 400, height: 400 }, clip: { x: 100, y: 540, width: 400, height: 360 }, scrolls: true }
+          : { box: { x: 0, y: 0, width: 380, height: 250 }, clip: { x: 0, y: 0, width: 380, height: 250 }, scrolls: true }) as typeof host.evaluate
     expect(await actions(host).measure('#t')).toMatchObject({ deltaY: 30 })
     expect(host.plansOf('outer')[0]).toMatchObject({
       part: { x: 220, y: 691, width: 140, height: 42 },
       page: { x: 0, y: 0, width: 1280, height: 900 },
     })
     expect(host.plansOf('outer')[0].clip).toBeUndefined()
+  })
+
+  /** A FramedHost whose frames are tall enough to show the target, with `views` and `plans` put over its own. */
+  const shown = (views: Record<string, Partial<FrameView>> = {}, plans: Record<string, Partial<ScrollPlan>> = {}) => {
+    const host = new FramedHost()
+    const own = host.evaluate.bind(host)
+    const tall: Record<string, FrameView> = {
+      outer: { box: { x: 100, y: 540, width: 400, height: 300 }, clip: { x: 100, y: 540, width: 400, height: 300 }, scrolls: true },
+      inner: { box: { x: 0, y: 0, width: 380, height: 250 }, clip: { x: 0, y: 0, width: 380, height: 250 }, scrolls: true },
+    }
+    host.evaluate = ((target: string, fn: unknown, arg: unknown) => {
+      const got = own(target, fn as any, arg) as object
+      if (fn === (FRAME_VIEW_JS as unknown)) return { ...tall[target], ...views[target] }
+      return fn === (SCROLL_PLAN_JS as unknown) && plans[target] ? { ...got, ...plans[target] } : got
+    }) as typeof host.evaluate
+    return host
+  }
+
+  it('turns no wheel for a target in columns that a frame does not show', async () => {
+    // The inner frame's window could scroll, but what is around the frame leaves it no width.
+    const host = shown({ inner: { clip: { x: 0, y: 0, width: 0, height: 250 } } }, { '#t': { deltaY: 80 } })
+    expect(await actions(host).measure('#t')).toMatchObject({ inView: false, deltaY: 0, cutOff: true })
+    expect(host.plansOf('inner')).toEqual([])
+    expect(host.plansOf('outer')).toEqual([])
+    const error = await actions(host).click('#t', { attempts: 2 }).catch((e) => e)
+    expect(error).toBeInstanceOf(Missed)
+    expect(error.message).toBe(CUT_OFF)
+    expect(host.kinds()).toEqual([])
+  })
+
+  it('does not say a frame cuts off a target that the frames show', async () => {
+    // The frames show all of the target; it has no part to press for another reason (something covers it).
+    const host = shown({}, { inner: { deltaY: 0 }, outer: { deltaY: 0 } })
+    const plan = await actions(host).measure('#t')
+    expect(plan).toMatchObject({ inView: false, deltaY: 0, region: null })
+    expect(plan?.cutOff).toBeUndefined()
+    const error = await actions(host).click('#t', { attempts: 2 }).catch((e) => e)
+    expect(error).toBeInstanceOf(Missed)
+    expect(error.message).toBe('element is outside of the viewport or covered')
   })
 
   it('wheels in the window around the frame, over it', async () => {
@@ -513,6 +555,42 @@ class StallingHost extends ScrollingHost {
     return super.evaluate(target, fn, arg)
   }
 }
+
+/** A page whose scroller ends at `max`, with the target still below: the plan says what room the scroller has. */
+class EndingHost extends ScrollingHost {
+  constructor(ratio: number, top: number, readonly max: number) {
+    super(ratio, top)
+  }
+  wheel(dx: number, dy: number) {
+    super.wheel(dx, dy)
+    this.scrollY = Math.min(this.scrollY, this.max)
+  }
+  evaluate<A, R>(target: string, fn: (el: any, arg: A) => R, arg?: A): R {
+    const plan = super.evaluate(target, fn, arg)
+    return fn === (SCROLL_PLAN_JS as unknown) ? ({ ...plan, room: this.max - this.scrollY } as R) : plan
+  }
+}
+
+describe('a scroll that runs into its scroller’s limit', () => {
+  it('gives no reading of the wheel scale', async () => {
+    for (let seed = 1; seed <= 10; seed++) {
+      // 350 px to go and 100 px of room: the scroll moves 100 px whatever the wheel sent.
+      const host = new EndingHost(0.94, 650, 100)
+      const a = actions(host, seed)
+      await a.intoView('#t')
+      expect(host.scrollY).toBe(100)
+      // Read from that scroll, the scale is some 3 wheel px a page px, and every later scroll is three times too long.
+      expect(a.wheelScale).toBeNull()
+    }
+  })
+
+  it('reads the scale from a scroll that stops short of the limit', async () => {
+    const host = new EndingHost(0.94, 2200, 5000)
+    const a = actions(host, 3)
+    await a.intoView('#t')
+    expect(a.wheelScale).toBeCloseTo(1 / 0.94, 1)
+  })
+})
 
 describe('a browser that stalls mid-scroll', () => {
   it('does not keep the scale read while part of the scroll was still to come', async () => {
