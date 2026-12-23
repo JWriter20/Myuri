@@ -539,6 +539,20 @@ export class Cursor {
     }
   }
 
+  /**
+   * Press a key or chord in Playwright's notation ('Enter', 'Escape',
+   * 'Control+a') with a person's hold, at the current focus. The keyup goes
+   * out on the typing clock, not once the page has handled the keydown.
+   */
+  async key(key: string): Promise<void> {
+    const wasRandom = this.startAction()
+    try {
+      await this.typer.press(key)
+    } finally {
+      await this.endAction(wasRandom, { moveDelay: 0, randomizeMoveDelay: false })
+    }
+  }
+
   /** Insert text at the current focus (paste semantics). */
   async paste(value: string, selector?: string): Promise<void> {
     const wasRandom = this.startAction()

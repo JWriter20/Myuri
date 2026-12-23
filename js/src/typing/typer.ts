@@ -31,7 +31,7 @@
 import { MarkovTyper } from './markov.js'
 import type { TypingEvent } from './markov.js'
 import { DEFAULT_WPM, WPM_STD } from './config.js'
-import { KeystrokeTiming, charToStroke, type KeyAction, type Pauses, type Stroke } from './timing.js'
+import { KeystrokeTiming, charToStroke, needsShift, type KeyAction, type Pauses, type Stroke } from './timing.js'
 import { gaussian, defaultRng } from '../rng.js'
 import type { Rng } from '../rng.js'
 
@@ -331,6 +331,20 @@ export class HumanTyper {
       await Promise.all(sent)
       for (const key of held) await this.input.up(key).catch(() => {})
     }
+  }
+
+  /**
+   * Press a key or chord in Playwright's notation ('Enter', 'Control+a'), on
+   * the typing clock: its keyup is not held back by the page handling its
+   * keydown. A key that needs Shift gets it.
+   */
+  public async press(key: string): Promise<void> {
+    const parts = key.split('+')
+    // A trailing '+' is the '+' key ('Control++').
+    const main = key.endsWith('+') ? '+' : parts.pop()!
+    const modifiers = key.endsWith('+') ? parts.slice(0, -2) : parts
+    if (needsShift(main) && !modifiers.includes('Shift')) modifiers.push('Shift')
+    await this.play(this.timing.planChord(modifiers, main))
   }
 
   /**

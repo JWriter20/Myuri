@@ -172,6 +172,9 @@ repeat delay. When the field holds the text with keys repeated, the correction d
 what the field really holds and retypes the rest, so the field ends with exactly the text. A field
 whose page changes the text, as a mask does, is left alone.
 
+`cursor.key('Enter')` presses a key or chord ('Control+a') the same way: with a person's hold,
+its keyup on the typing clock.
+
 **Don't pace keys twice.** If the browser adds its own key timing (for example Camoufox's
 humanize keyboard channel), set that to raw while myuri types. Otherwise every gap gets
 two delays.

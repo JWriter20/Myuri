@@ -494,6 +494,18 @@ class Cursor:
         finally:
             await self._end_action(was_random, 0, False)
 
+    async def key(self, key: str) -> None:
+        """Press a key or chord in Playwright's notation ('Enter', 'Escape', 'Control+a').
+
+        With a person's hold, at the current focus. The keyup goes out on the
+        typing clock, not once the page has handled the keydown.
+        """
+        was_random = self._start_action()
+        try:
+            await self._typer.press(key)
+        finally:
+            await self._end_action(was_random, 0, False)
+
     async def paste(self, value: str, selector: Optional[str] = None) -> None:
         """Insert text at the current focus (paste semantics)."""
         was_random = self._start_action()

@@ -457,3 +457,41 @@ describe('a host that stalls between a keydown and its keyup', () => {
     expect(repeatedKeys('abc', 'abcd')).toBe(false)
   })
 })
+
+describe('Cursor.key', () => {
+  it('presses a chord with its keyup on the typing clock, not once the page handled the keydown', async () => {
+    const sent: string[] = []
+    let page = Promise.resolve()
+    const busy = (op: string) => async (key: string) => {
+      sent.push(`${op}:${key}`)
+      // A busy page: each key is answered once the page has handled it, one after another.
+      page = page.then(() => new Promise<void>((r) => setTimeout(r, 300)))
+      await page
+    }
+    const driver: Driver = {
+      async move() {},
+      async click() {},
+      down: busy('down'),
+      up: busy('up'),
+      async wheel() {},
+      async press() {
+        throw new Error('a key goes through down/up')
+      },
+      async evaluate<A, R>(_fn: PageFunction<A, R>, _arg: A): Promise<R> {
+        return null as R
+      },
+    }
+    const cursor = new Cursor(driver, { seed: 5 })
+    const start = performance.now()
+    let upsSentBy = 0
+    const keyDone = cursor.key('Control+a')
+    // Every key is sent within the chord's own timing (well under the 4 x 300 ms the page takes to answer).
+    await new Promise((r) => setTimeout(r, 600))
+    upsSentBy = sent.filter((s) => s.startsWith('up:')).length
+    await keyDone
+    expect(sent.slice(0, 2)).toEqual(['down:Control', 'down:a'])
+    expect(sent.slice(2).sort()).toEqual(['up:Control', 'up:a'])
+    expect(upsSentBy).toBe(2)
+    expect(performance.now() - start).toBeGreaterThan(1100)
+  })
+})

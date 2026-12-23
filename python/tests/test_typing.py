@@ -508,3 +508,55 @@ def test_repeated_keys_tells_repeats_from_other_changes():
     assert not repeated_keys("5551234", "(555) 1234")
     assert not repeated_keys("abc", "abcd")
 
+
+
+class _BusyDriver(Driver):
+    """A busy page: each key is answered once the page has handled it, one after another."""
+
+    def __init__(self):
+        self.sent = []
+        self._page = asyncio.Lock()
+
+    async def _handle(self, op, key):
+        self.sent.append(f"{op}:{key}")
+        async with self._page:
+            await asyncio.sleep(0.3)
+
+    async def move(self, x, y):
+        pass
+
+    async def click(self, button="left"):
+        pass
+
+    async def down(self, key):
+        await self._handle("down", key)
+
+    async def up(self, key):
+        await self._handle("up", key)
+
+    async def wheel(self, delta_x, delta_y):
+        pass
+
+    async def press(self, key, delay=None):
+        raise AssertionError("a key goes through down/up")
+
+    async def evaluate(self, js, arg=None):
+        return None
+
+
+@pytest.mark.asyncio
+async def test_cursor_key_sends_the_keyup_on_the_typing_clock_not_once_the_page_handled_the_keydown():
+    import time
+
+    driver = _BusyDriver()
+    cursor = Cursor(driver, seed=5)
+    start = time.monotonic()
+    pressing = asyncio.ensure_future(cursor.key("Control+a"))
+    # Every key is sent within the chord's own timing (well under the 4 x 300 ms the page takes to answer).
+    await asyncio.sleep(0.6)
+    ups_sent_by = sum(s.startswith("up:") for s in driver.sent)
+    await pressing
+    assert driver.sent[:2] == ["down:Control", "down:a"]
+    assert sorted(driver.sent[2:]) == ["up:Control", "up:a"]
+    assert ups_sent_by == 2
+    assert time.monotonic() - start > 1.1

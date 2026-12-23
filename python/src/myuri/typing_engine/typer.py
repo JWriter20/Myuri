@@ -40,7 +40,7 @@ from ..rng import gaussian
 from ..settings import TypingPauses
 from .config import DEFAULT_WPM, WPM_STD
 from .markov import MarkovTyper, TypingEvent
-from .timing import KeyAction, KeystrokeTiming, Stroke, char_to_stroke
+from .timing import KeyAction, KeystrokeTiming, Stroke, char_to_stroke, needs_shift
 
 Rng = Callable[[], float]
 
@@ -359,6 +359,20 @@ class HumanTyper:
                     await self._input.up(key)
                 except Exception:
                     pass
+
+    async def press(self, key: str) -> None:
+        """Press a key or chord in Playwright's notation ('Enter', 'Control+a').
+
+        On the typing clock: its keyup is not held back by the page handling
+        its keydown. A key that needs Shift gets it.
+        """
+        parts = key.split("+")
+        # A trailing '+' is the '+' key ('Control++').
+        main = "+" if key.endswith("+") else parts.pop()
+        modifiers = parts[:-2] if key.endswith("+") else parts
+        if needs_shift(main) and "Shift" not in modifiers:
+            modifiers.append("Shift")
+        await self._play(self._timing.plan_chord(modifiers, main))
 
     async def delete_all(self, count: int, select_all_modifier: Optional[str] = None) -> None:
         """Delete text.
