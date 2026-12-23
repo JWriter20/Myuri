@@ -15,7 +15,7 @@ from .geometry import get_better_starting_position, get_random_box_point, is_poi
 from .motion.click_model import drag_carry_speed, drag_end_ms, drag_start_ms, pre_click_dwell_ms
 from .options import ClickOptions, DragOptions, MoveOptions, MoveToOptions, ScrollOptions, TypeOptions
 from .page import bounding_box_of, next_frames, scroll_offset_of, until_still, viewport_of, wait_for_element
-from .page_functions import BOX_JS, FOCUSED_FIELD_JS, SETTLE_JS, on_selector
+from .page_functions import BOX_JS, FIELD_TEXT_JS, FOCUSED_FIELD_JS, SETTLE_JS, on_selector
 from .profile import profile_from_seed
 from .rng import Rng, generate_random_seed, make_rng
 from .target_os import primary_modifier
@@ -165,6 +165,10 @@ class _DriverTyperInput:
         # Code points no US-layout key produces (an AZERTY 'é' typo slip,
         # emoji): Playwright's keyboard would throw "Unknown key".
         await self._d.insert_text(text)
+
+    async def text(self) -> Optional[str]:
+        """The focused field's text, for the typer's corrections."""
+        return await self._d.evaluate(FIELD_TEXT_JS, None)
 
 
 class Cursor:

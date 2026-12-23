@@ -12,7 +12,7 @@ from .keyboard import KeyboardLayout
 from .language import get_word_difficulty
 from .markov import MarkovRunResult, MarkovTyper, TypingEvent
 from .timing import KeyAction, KeystrokeTiming, Stroke, needs_shift, strokes_for_text
-from .typer import HumanTyper, TyperInput, TypingClock, char_to_key, real_clock
+from .typer import HumanTyper, TyperInput, TypingClock, char_to_key, real_clock, repeated_keys
 
 __all__ = [
     "DEFAULT_WPM",
@@ -23,6 +23,7 @@ __all__ = [
     "MarkovTyper",
     "TypingEvent",
     "HumanTyper",
+    "repeated_keys",
     "TyperInput",
     "TypingClock",
     "char_to_key",

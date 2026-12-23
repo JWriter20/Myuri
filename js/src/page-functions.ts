@@ -245,6 +245,31 @@ export interface FocusedField {
  * focus (or it sits in a cross-origin frame). Tag names, not instanceof, since
  * elements in an iframe belong to that frame's realm.
  */
+/**
+ * The focused text field's text (an input's or textarea's value, an editor's
+ * text), through shadow roots and same-origin frames; null when no text field
+ * has the focus. The typer reads it to correct what it typed.
+ */
+export const FIELD_TEXT_JS = (): string | null => {
+  let el = document.activeElement as HTMLElement | null
+  for (;;) {
+    if (!el) return null
+    if (el.shadowRoot?.activeElement) el = el.shadowRoot.activeElement as HTMLElement
+    else if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+      let doc: Document | null = null
+      try {
+        doc = (el as HTMLIFrameElement).contentDocument
+      } catch {
+        doc = null
+      }
+      el = (doc?.activeElement as HTMLElement | null) ?? null
+    } else break
+  }
+  if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') return (el as HTMLInputElement).value
+  if (el.isContentEditable) return el.innerText.replace(/\n+$/, '')
+  return null
+}
+
 export const FOCUSED_FIELD_JS = (): FocusedField | null => {
   let el = document.activeElement as HTMLElement | null
   let ox = 0

@@ -12,7 +12,7 @@ import pytest
 from myuri import ClickOptions, Cursor, ScrollOptions, TypeOptions
 from myuri.motion.scroll_model import scroll_model
 from myuri.drivers.base import Driver
-from myuri.page_functions import BOX_JS, FOCUSED_FIELD_JS, FRAMES_JS, HIT_TEST_JS, SCROLL_PLAN_JS, SETTLE_JS, on_selector
+from myuri.page_functions import BOX_JS, FIELD_TEXT_JS, FOCUSED_FIELD_JS, FRAMES_JS, HIT_TEST_JS, SCROLL_PLAN_JS, SETTLE_JS, on_selector
 
 RECT = {"x": 100, "y": 100, "width": 200, "height": 50}
 PLAN_JS, HIT_JS, ELEMENT_BOX_JS, ELEMENT_SETTLE_JS = (on_selector(fn) for fn in (SCROLL_PLAN_JS, HIT_TEST_JS, BOX_JS, SETTLE_JS))
@@ -47,6 +47,8 @@ class FakeDriver(Driver):
         self.calls.append(("press", key))
 
     async def evaluate(self, js, arg=None):
+        if js == FIELD_TEXT_JS:  # the typer's reading; this fake keeps no text to read
+            return None
         if js == FOCUSED_FIELD_JS:
             return {
                 "box": dict(RECT),

@@ -163,7 +163,14 @@ hand it to `create_cursor(driver=...)`.
 
 The typer sends `down`/`up` itself, and `insertText` for characters no US key produces.
 Each action fires at its planned time on an absolute clock, so driver round-trips don't
-add to every gap.
+add to every gap. A key goes up on that clock too, not once the page has handled its keydown,
+so a busy page can't hold a key down long enough for the browser to repeat it.
+
+Before each typo correction and at the end, the typer reads the focused field. A host that stalls
+between a keydown and its keyup (a blocked event loop) can still hold a key past the browser's
+repeat delay. When the field holds the text with keys repeated, the correction deletes back to
+what the field really holds and retypes the rest, so the field ends with exactly the text. A field
+whose page changes the text, as a mask does, is left alone.
 
 **Don't pace keys twice.** If the browser adds its own key timing (for example Camoufox's
 humanize keyboard channel), set that to raw while myuri types. Otherwise every gap gets

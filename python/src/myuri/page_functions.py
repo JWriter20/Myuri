@@ -21,6 +21,7 @@ out of date. Coordinates are in the viewport of the window that runs them.
 - ``BOX_JS``: ``(el) ->`` its border box in that window's viewport, or None
   when it has no size.
 - ``FOCUSED_FIELD_JS``: ``() ->`` the focused text field's state, or None.
+- ``FIELD_TEXT_JS``: ``() ->`` the focused text field's text, or None.
 - ``SETTLE_JS``: ``(el, {from, still, begin, timeout}) ->`` a promise of the
   element's box once it and its scroll stay the same over ``still`` animation
   frames in a row (see ``SETTLE_FRAMES`` in ``actions.py``).
@@ -42,6 +43,7 @@ SCROLL_PLAN_JS: str = _SOURCE["SCROLL_PLAN_JS"]
 BOX_JS: str = _SOURCE["BOX_JS"]
 FRAME_VIEW_JS: str = _SOURCE["FRAME_VIEW_JS"]
 FOCUSED_FIELD_JS: str = _SOURCE["FOCUSED_FIELD_JS"]
+FIELD_TEXT_JS: str = _SOURCE["FIELD_TEXT_JS"]
 SETTLE_JS: str = _SOURCE["SETTLE_JS"]
 FRAMES_JS: str = _SOURCE["FRAMES_JS"]
 

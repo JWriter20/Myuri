@@ -148,4 +148,37 @@ describe.skipIf(!hasChromium)('a human click in a browser', () => {
     expect(await page.evaluate(() => (window as any).downs)).toEqual(['t'])
     await page.close()
   })
+
+  it('types the text exactly when the host stalls between a keydown and its keyup and the page repeats the key', async () => {
+    // The page repeats a key held past 500 ms, as Camoucat does (Chromium does not repeat a sent key).
+    const page = await open(`<!doctype html><html><body><input id="f" style="width:300px">
+      <script>
+        let held = null
+        f.addEventListener('keydown', (e) => {
+          if (e.key.length !== 1) return
+          clearInterval(held?.timer)
+          const key = e.key
+          held = { key, timer: setTimeout(() => (held.timer = setInterval(() => (f.value += key, window.repeats = (window.repeats ?? 0) + 1), 31)), 500) }
+        })
+        f.addEventListener('keyup', (e) => { if (held?.key === e.key) { clearTimeout(held.timer); clearInterval(held.timer); held = null } })
+      </script></body></html>`)
+    try {
+      const driver = fromPlaywright(page)
+      let downs = 0
+      const stalling = {
+        ...driver,
+        async down(key: string) {
+          await driver.down(key)
+          // Once the 4th keydown is in the page, the event loop blocks for 650 ms, before its keyup can be sent.
+          if (++downs === 4) for (const end = Date.now() + 650; Date.now() < end; );
+        },
+      }
+      const cursor = createCursor(stalling, { seed: 3, settings: { typing: { mistakeMultiplier: 0 } } })
+      await cursor.type('Synthetic answer 7.6', '#f')
+      expect(await page.evaluate(() => (window as any).repeats ?? 0)).toBeGreaterThan(0)
+      expect(await page.inputValue('#f')).toBe('Synthetic answer 7.6')
+    } finally {
+      await page.close()
+    }
+  })
 })

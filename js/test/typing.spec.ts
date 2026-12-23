@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { HumanTyper, type TyperInput, type TypingClock } from '../src/typing/typer.js'
+import { HumanTyper, repeatedKeys, type TyperInput, type TypingClock } from '../src/typing/typer.js'
 import { KeystrokeTiming, strokesForText, needsShift, _internals } from '../src/typing/timing.js'
 import { makeRng } from '../src/rng.js'
 import { Cursor } from '../src/cursor.js'
@@ -336,5 +336,124 @@ describe('driver key routing (un-pressable code points)', () => {
     })
     await cursor.type('josé@example.com')
     expect(text).toBe('josé@example.com')
+  })
+})
+
+/**
+ * A text field in a browser that repeats the last key pressed while it is held
+ * past 500 ms, every 31.25 ms (Camoucat's Windows timing), on a virtual clock.
+ * `stallAt(n, key)` is how long the host stalls right after sending the nth
+ * keydown (Shift not counted), before anything else.
+ */
+function repeatingField(clock: { t: number }, stallAt: (n: number, key: string) => number = () => 0) {
+  const field = { text: '', downs: 0, repeated: 0, backspaces: 0 }
+  let last: { key: string; at: number } | null = null
+  // The repeats the held key typed until now, and it stops repeating.
+  const stopRepeat = () => {
+    if (!last) return
+    const held = clock.t - last.at
+    const repeats = held > 500 ? Math.floor((held - 500) / 31.25) + 1 : 0
+    for (let i = 0; i < repeats; i++) typeKey(last.key)
+    field.repeated += repeats
+    last = null
+  }
+  const typeKey = (key: string) => {
+    if (key === 'Backspace') {
+      field.text = Array.from(field.text).slice(0, -1).join('')
+      field.backspaces++
+    } else if (key === 'Enter') field.text += '\n'
+    else if (key.length === 1) field.text += key
+  }
+  const input: TyperInput = {
+    async down(key) {
+      if (key === 'Shift') return
+      stopRepeat()
+      typeKey(key)
+      last = { key, at: clock.t }
+      clock.t += stallAt(++field.downs, key)
+    },
+    async up(key) {
+      if (last?.key === key) stopRepeat()
+    },
+    async insertText(text) {
+      field.text += text
+    },
+    async text() {
+      return field.text
+    },
+  }
+  return { input, field }
+}
+
+describe('a host that stalls between a keydown and its keyup', () => {
+  const TEXT = 'Synthetic answer 7.6'
+
+  it('leaves the field holding exactly the text when the browser repeated the held key', async () => {
+    for (const n of [1, 3, 9, 15]) {
+      const clock = virtualClock()
+      // A 588 ms stall after the nth keydown, as a blocked event loop can hold a key.
+      const { input, field } = repeatingField(clock, (i) => (i === n ? 588 : 0))
+      await new HumanTyper(input, { mistakeMultiplier: 0, rng: makeRng(4), clock }).type(TEXT)
+      expect(field.repeated, `stall at key ${n}`).toBeGreaterThan(0)
+      expect(field.text).toBe(TEXT)
+    }
+  })
+
+  it('corrects a typo from what the field holds, not by a count of what was typed', async () => {
+    // Seeds whose typing makes a typo; the stall falls on the last key before the correction.
+    let corrected = 0
+    for (let seed = 0; seed < 40; seed++) {
+      const probe = repeatingField(virtualClock())
+      const log: string[] = []
+      const down = async (k: string) => {
+        if (k !== 'Shift') log.push(k)
+        await probe.input.down(k)
+      }
+      await new HumanTyper({ ...probe.input, down }, { mistakeMultiplier: 3, rng: makeRng(seed), clock: virtualClock() }).type(TEXT)
+      const firstBackspace = log.indexOf('Backspace')
+      if (firstBackspace < 1) continue
+      const clock = virtualClock()
+      const { input, field } = repeatingField(clock, (i) => (i === firstBackspace ? 588 : 0))
+      await new HumanTyper(input, { mistakeMultiplier: 3, rng: makeRng(seed), clock }).type(TEXT)
+      expect(field.repeated, `seed ${seed}`).toBeGreaterThan(0)
+      expect(field.text, `seed ${seed}`).toBe(TEXT)
+      corrected++
+    }
+    expect(corrected).toBeGreaterThan(5)
+  })
+
+  it('sends a keyup on the typing clock, not once the page has handled the keydown', async () => {
+    const clock = virtualClock()
+    const sent: [string, string, number][] = []
+    let page = Promise.resolve()
+    // A busy page: each key takes 600 ms to handle, one after another; a send is answered once it is handled.
+    const busy = (op: string) => async (key: string) => {
+      sent.push([op, key, clock.t])
+      page = page.then(() => new Promise<void>((r) => setTimeout(() => ((clock.t += 600), r()))))
+      await page
+    }
+    const t = new HumanTyper({ down: busy('down'), up: busy('up') }, { mistakeMultiplier: 0, rng: makeRng(2), clock })
+    await t.type('Apt 3B')
+    const downs = new Map<string, number>()
+    for (const [op, key, at] of sent) {
+      if (op === 'down') downs.set(key, at)
+      else expect(at - downs.get(key)!, key).toBeLessThan(400)
+    }
+  })
+
+  it('leaves alone a field whose page changes the text, as a mask does', async () => {
+    const clock = virtualClock()
+    const { input, field } = repeatingField(clock)
+    const masked: TyperInput = { ...input, text: async () => field.text.toUpperCase() }
+    await new HumanTyper(masked, { mistakeMultiplier: 3, rng: makeRng(7), clock }).type('abc def')
+    expect(field.text).toBe('abc def')
+  })
+
+  it('tells repeated keys from other changes', () => {
+    expect(repeatedKeys('Synthetic', 'Synttttthetic')).toBe(true)
+    expect(repeatedKeys('Apt 3B', 'Apt 3BBBBBBBBBB')).toBe(true)
+    expect(repeatedKeys('Apt 3B', 'Apt 3B')).toBe(false)
+    expect(repeatedKeys('5551234', '(555) 1234')).toBe(false)
+    expect(repeatedKeys('abc', 'abcd')).toBe(false)
   })
 })

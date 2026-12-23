@@ -49,6 +49,7 @@ from .page_functions import (
     SCROLL_EDGE,
     SCROLL_PAD,
     SCROLL_PLAN_JS,
+    FIELD_TEXT_JS,
     SETTLE_JS,
     on_selector,
 )
@@ -68,7 +69,7 @@ from .profile import profile_from_seed
 from .rng import SeededRng, gaussian, generate_random_seed, make_rng
 from .settings import MyuriSettings, default_settings, resolve_settings
 from .types import BoundingBox, TimedVector, Vector, ViewportSize
-from .typing_engine.typer import HumanTyper, TyperInput
+from .typing_engine.typer import HumanTyper, TyperInput, repeated_keys
 
 try:
     __version__ = _metadata.version("myuri")
@@ -99,6 +100,7 @@ __all__ = [
     "from_playwright",
     "from_cdp",
     "HumanTyper",
+    "repeated_keys",
     "TyperInput",
     "Vector",
     "BoundingBox",
@@ -131,6 +133,7 @@ __all__ = [
     "FRAME_VIEW_JS",
     "HIT_TEST_JS",
     "RESOLVE_SELECTOR_JS",
+    "FIELD_TEXT_JS",
     "SETTLE_JS",
     "FRAMES_JS",
     "on_selector",

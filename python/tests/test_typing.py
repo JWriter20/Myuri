@@ -1,4 +1,5 @@
 """Typing-engine tests mirroring the TypeScript suite (js/test/typing.spec.ts)."""
+import asyncio
 import json
 import statistics
 
@@ -16,7 +17,7 @@ from myuri.typing_engine.timing import (
     needs_shift,
     strokes_for_text,
 )
-from myuri.typing_engine.typer import HumanTyper
+from myuri.typing_engine.typer import HumanTyper, repeated_keys
 
 PARAGRAPH = (
     "Hello Sarah, thanks for getting back to me so quickly. I have attached the "
@@ -370,3 +371,140 @@ async def test_cursor_type_completes_accented_text_on_strict_keyboard():
     )
     await cursor.type("josé@example.com")
     assert driver.text == "josé@example.com"
+
+
+class RepeatingField:
+    """A text field in a browser that repeats the last key pressed while it is held.
+
+    Past 500 ms, every 31.25 ms (Camoucat's Windows timing), on a virtual clock.
+    ``stall_at(n, key)`` is how long the host stalls right after sending the nth
+    keydown (Shift not counted), before anything else.
+    """
+
+    def __init__(self, clock, stall_at=lambda n, key: 0):
+        self.clock = clock
+        self.stall_at = stall_at
+        self.value = ""
+        self.downs = 0
+        self.repeated = 0
+        self.log = []
+        self._last = None
+
+    def _type_key(self, key):
+        if key == "Backspace":
+            self.value = self.value[:-1]
+        elif key == "Enter":
+            self.value += "\n"
+        elif len(key) == 1:
+            self.value += key
+
+    def _stop_repeat(self):
+        if self._last is None:
+            return
+        key, at = self._last
+        held = self.clock.t - at
+        repeats = int((held - 500) // 31.25) + 1 if held > 500 else 0
+        for _ in range(repeats):
+            self._type_key(key)
+        self.repeated += repeats
+        self._last = None
+
+    async def down(self, key):
+        if key == "Shift":
+            return
+        self.log.append(key)
+        self._stop_repeat()
+        self._type_key(key)
+        self._last = (key, self.clock.t)
+        self.downs += 1
+        self.clock.t += self.stall_at(self.downs, key)
+
+    async def up(self, key):
+        if self._last is not None and self._last[0] == key:
+            self._stop_repeat()
+
+    async def insert_text(self, text):
+        self.value += text
+
+    async def text(self):
+        return self.value
+
+
+STALL_TEXT = "Synthetic answer 7.6"
+
+
+def test_stall_between_keydown_and_keyup_leaves_exactly_the_text():
+    for n in (1, 3, 9, 15):
+        clock = VirtualClock()
+        # A 588 ms stall after the nth keydown, as a blocked event loop can hold a key.
+        field = RepeatingField(clock, lambda i, key, n=n: 588 if i == n else 0)
+        asyncio.run(HumanTyper(field, mistake_multiplier=0, rng=make_rng(4), clock=clock).type(STALL_TEXT))
+        assert field.repeated > 0, f"stall at key {n}"
+        assert field.value == STALL_TEXT
+
+
+def test_stall_before_a_correction_corrects_from_the_field_not_a_count():
+    corrected = 0
+    for seed in range(40):
+        probe = RepeatingField(VirtualClock())
+        asyncio.run(HumanTyper(probe, mistake_multiplier=3, rng=make_rng(seed), clock=VirtualClock()).type(STALL_TEXT))
+        if "Backspace" not in probe.log or probe.log.index("Backspace") < 1:
+            continue
+        first = probe.log.index("Backspace")
+        clock = VirtualClock()
+        field = RepeatingField(clock, lambda i, key, first=first: 588 if i == first else 0)
+        asyncio.run(HumanTyper(field, mistake_multiplier=3, rng=make_rng(seed), clock=clock).type(STALL_TEXT))
+        assert field.repeated > 0, f"seed {seed}"
+        assert field.value == STALL_TEXT, f"seed {seed}"
+        corrected += 1
+    assert corrected > 5
+
+
+def test_keyup_is_sent_on_the_typing_clock_not_once_the_page_handled_the_keydown():
+    import time
+
+    sent = []
+    busy = asyncio.Lock()
+
+    def handler(op):
+        async def send(key):
+            sent.append((op, key, time.monotonic() * 1000))
+            # A busy page: each key takes 400 ms to handle, one after another; a send is answered once it is handled.
+            async with busy:
+                await asyncio.sleep(0.4)
+        return send
+
+    class Busy:
+        down = staticmethod(handler("down"))
+        up = staticmethod(handler("up"))
+
+    asyncio.run(HumanTyper(Busy(), mistake_multiplier=0, rng=make_rng(2)).type("B3"))
+    downs = {}
+    for op, key, at in sent:
+        if op == "down":
+            downs[key] = at
+        else:
+            assert at - downs[key] < 300, key
+
+
+def test_a_field_whose_page_changes_the_text_is_left_alone():
+    clock = VirtualClock()
+    field = RepeatingField(clock)
+
+    class Masked(RepeatingField):
+        async def text(self):
+            return self.value.upper()
+
+    masked = Masked(clock)
+    asyncio.run(HumanTyper(masked, mistake_multiplier=3, rng=make_rng(7), clock=clock).type("abc def"))
+    assert masked.value == "abc def"
+    assert field.value == ""
+
+
+def test_repeated_keys_tells_repeats_from_other_changes():
+    assert repeated_keys("Synthetic", "Synttttthetic")
+    assert repeated_keys("Apt 3B", "Apt 3BBBBBBBBBB")
+    assert not repeated_keys("Apt 3B", "Apt 3B")
+    assert not repeated_keys("5551234", "(555) 1234")
+    assert not repeated_keys("abc", "abcd")
+

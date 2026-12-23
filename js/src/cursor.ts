@@ -5,7 +5,7 @@ import { driverFromPage } from './drivers/index.js'
 import { resolveSettings, type MyuriSettings, type DeepPartial } from './settings.js'
 import { generateProfile } from './profile.js'
 import { boundingBoxOf, nextFrames, scrollOffsetOf, untilStill, viewportOf, waitForElement } from './page.js'
-import { BOX_JS, FOCUSED_FIELD_JS, onSelector, SETTLE_JS, type SettleArgs } from './page-functions.js'
+import { BOX_JS, FIELD_TEXT_JS, FOCUSED_FIELD_JS, onSelector, SETTLE_JS, type SettleArgs } from './page-functions.js'
 import { Actions, type Host, SETTLE_FRAMES, type Step, wheelScaleFrom } from './actions.js'
 import type { BoundingBox as Box } from './math.js'
 import { getRandomBoxPoint, getBetterStartingPosition, isPointExcluded } from './geometry.js'
@@ -204,6 +204,7 @@ export class Cursor {
       down: (key) => this.driver.down(key),
       up: (key) => this.driver.up(key),
       insertText: (text) => this.driver.insertText(text),
+      text: () => this.driver.evaluate(FIELD_TEXT_JS, null),
     }
     this.typer = new HumanTyper(typerInput, {
       wpm: this.settings.typing.wpm,
