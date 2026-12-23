@@ -80,6 +80,17 @@ class Driver(ABC):
     def is_closed(self) -> bool:
         return False
 
+    async def field_text(self) -> Optional[str]:
+        """The focused text field's text, or None when none can be read (``FIELD_TEXT_JS``).
+
+        Read from the page's document, so a field in a frame of another origin
+        is not read; the Playwright driver reads it in that frame.
+        """
+        from ..page_functions import FIELD_TEXT_JS
+
+        text = await self.evaluate(FIELD_TEXT_JS, None)
+        return text if isinstance(text, str) else None
+
     async def set_clipboard(self, text: str) -> None:
         await self.evaluate(_SET_CLIPBOARD_JS, text)
 

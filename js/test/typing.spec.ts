@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { HumanTyper, repeatedKeys, type TyperInput, type TypingClock } from '../src/typing/typer.js'
+import { HumanTyper, TypingMismatch, type TyperInput, type TypingClock } from '../src/typing/typer.js'
+import { fieldHolds, repairOf } from '../src/typing/field-check.js'
 import { KeystrokeTiming, strokesForText, needsShift, _internals } from '../src/typing/timing.js'
 import { makeRng } from '../src/rng.js'
 import { Cursor } from '../src/cursor.js'
@@ -441,20 +442,109 @@ describe('a host that stalls between a keydown and its keyup', () => {
     }
   })
 
-  it('leaves alone a field whose page changes the text, as a mask does', async () => {
+  it('leaves alone a field that shows its text in capitals', async () => {
     const clock = virtualClock()
     const { input, field } = repeatingField(clock)
-    const masked: TyperInput = { ...input, text: async () => field.text.toUpperCase() }
-    await new HumanTyper(masked, { mistakeMultiplier: 3, rng: makeRng(7), clock }).type('abc def')
+    const capitals: TyperInput = { ...input, text: async () => field.text.toUpperCase() }
+    const result = await new HumanTyper(capitals, { mistakeMultiplier: 3, rng: makeRng(7), clock }).type('abc def')
     expect(field.text).toBe('abc def')
+    expect(result).toEqual({ verified: true })
+  })
+})
+
+/** A field that loses the nth keydown (Shift not counted), as a page busy with another key can. */
+function droppingField(lose: number) {
+  const field = { text: '', downs: 0 }
+  const input: TyperInput = {
+    async down(key) {
+      if (key === 'Shift' || ++field.downs === lose) return
+      if (key === 'Backspace') field.text = Array.from(field.text).slice(0, -1).join('')
+      else if (key.length === 1) field.text += key
+    },
+    async up() {},
+    async text() {
+      return field.text
+    },
+  }
+  return { input, field }
+}
+
+/**
+ * A field whose page keeps only digits and shows them through `mask`, with `#`
+ * for a digit: Backspace takes the last digit. Losing the nth keydown is
+ * optional.
+ */
+function maskedField(mask: string, lose = 0) {
+  let digits = ''
+  let downs = 0
+  const shown = () => {
+    let out = ''
+    let d = 0
+    for (const c of mask) {
+      if (d === digits.length) break
+      out += c === '#' ? digits[d++] : c
+    }
+    return out
+  }
+  const input: TyperInput = {
+    async down(key) {
+      if (key === 'Shift' || ++downs === lose) return
+      if (key === 'Backspace') digits = digits.slice(0, -1)
+      else if (/^[0-9]$/.test(key) && digits.length < mask.split('#').length - 1) digits += key
+    },
+    async up() {},
+    async text() {
+      return shown()
+    },
+  }
+  return { input, shown }
+}
+
+describe('the field holds exactly the text', () => {
+  it('retypes a key the page lost', async () => {
+    for (const lose of [2, 7, 12, 19]) {
+      const { input, field } = droppingField(lose)
+      const result = await new HumanTyper(input, { mistakeMultiplier: 0, rng: makeRng(4), clock: virtualClock() }).type('Synthetic answer 7.6')
+      expect(field.text, `lost key ${lose}`).toBe('Synthetic answer 7.6')
+      expect(result.verified).toBe(true)
+    }
   })
 
-  it('tells repeated keys from other changes', () => {
-    expect(repeatedKeys('Synthetic', 'Synttttthetic')).toBe(true)
-    expect(repeatedKeys('Apt 3B', 'Apt 3BBBBBBBBBB')).toBe(true)
-    expect(repeatedKeys('Apt 3B', 'Apt 3B')).toBe(false)
-    expect(repeatedKeys('5551234', '(555) 1234')).toBe(false)
-    expect(repeatedKeys('abc', 'abcd')).toBe(false)
+  it('takes a phone mask\'s formatting as the text, and retypes a digit the page lost', async () => {
+    const clean = maskedField('(###) ###-####')
+    await new HumanTyper(clean.input, { mistakeMultiplier: 0, rng: makeRng(5), clock: virtualClock() }).type('5551234567')
+    expect(clean.shown()).toBe('(555) 123-4567')
+    const lossy = maskedField('(###) ###-####', 6)
+    const result = await new HumanTyper(lossy.input, { mistakeMultiplier: 0, rng: makeRng(5), clock: virtualClock() }).type('5551234567')
+    expect(lossy.shown()).toBe('(555) 123-4567')
+    expect(result).toEqual({ verified: true })
+  })
+
+  it('takes a date mask\'s formatting as the text when it is typed with or without its slashes', async () => {
+    for (const text of ['12252026', '12/25/2026']) {
+      const lossy = maskedField('##/##/####', 3)
+      await new HumanTyper(lossy.input, { mistakeMultiplier: 0, rng: makeRng(6), clock: virtualClock() }).type(text)
+      expect(lossy.shown(), text).toBe('12/25/2026')
+    }
+  })
+
+  it('says so when the field cannot be read, and throws when the page keeps changing it', async () => {
+    const { input } = droppingField(0)
+    const unread = await new HumanTyper({ ...input, text: async () => null }, { mistakeMultiplier: 0, rng: makeRng(1), clock: virtualClock() }).type('abc')
+    expect(unread.verified).toBe(false)
+    expect(unread.reason).toMatch(/no text field has the focus/)
+    const stuck: TyperInput = { ...input, text: async () => 'zzz' }
+    await expect(new HumanTyper(stuck, { mistakeMultiplier: 0, rng: makeRng(1), clock: virtualClock() }).type('abc')).rejects.toThrow(TypingMismatch)
+  })
+
+  it('compares a field with the text as the page formats it', () => {
+    const holds: [string, string][] = [['(555) 123-4567', '5551234567'], ['5551234567', '555-123-4567'], ['12/25/2026', '12252026'], ['ABC DEF', 'abc def'], ['(555) 123-', '555123']]
+    const differs: [string, string][] = [['Synnnnnthetic', 'Synthetic'], ['Syntetic', 'Synthetic'], ['(555) 123-456', '5551234567'], ['1225/2026', '12/25/2026'], ['abc', 'Abc'], ['ab', 'a b'], ['abcx', 'abc']]
+    for (const [a, w] of holds) expect(fieldHolds(a, w), `${a} / ${w}`).toBe(true)
+    for (const [a, w] of differs) expect(fieldHolds(a, w), `${a} / ${w}`).toBe(false)
+    expect(repairOf('Synnnnnthetic', 'Synthetic')).toEqual({ backspaces: 10, retype: 'thetic' })
+    expect(repairOf('(555) 1233-4567', '5551234567')).toEqual({ backspaces: 6, retype: '4567' })
+    expect(repairOf('(555) 123-456', '5551234567')).toEqual({ backspaces: 0, retype: '7' })
   })
 })
 

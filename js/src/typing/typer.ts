@@ -33,6 +33,7 @@ import type { TypingEvent } from './markov.js'
 import { DEFAULT_WPM, WPM_STD } from './config.js'
 import { KeystrokeTiming, charToStroke, needsShift, type KeyAction, type Pauses, type Stroke } from './timing.js'
 import { gaussian, defaultRng } from '../rng.js'
+import { fieldHolds, repairOf } from './field-check.js'
 import type { Rng } from '../rng.js'
 
 /**
@@ -131,36 +132,36 @@ interface Fix {
 /** Code points of `text`. */
 const points = (text: string) => Array.from(text)
 
-/** Length, in code points, of the common start of `a` and `b`. */
-function commonStart(a: string[], b: string[]): number {
-  let i = 0
-  while (i < a.length && i < b.length && a[i] === b[i]) i++
-  return i
-}
-
 /**
- * Whether `actual` is `expected` with some characters repeated in place, as a
- * browser repeats a key held past its repeat delay. Anything else (a mask that
- * formats the text, an autocompletion) is the page's, and is left alone.
+ * Times the typer looks over the field and fixes it at the end before it gives
+ * up. A fix that deletes is looked at again before retyping: a mask's
+ * Backspace may take its own separator or a digit with it.
  */
-export function repeatedKeys(expected: string, actual: string): boolean {
-  const e = points(expected)
-  const a = points(actual)
-  if (a.length <= e.length) return false
-  let i = 0
-  for (const char of a) {
-    if (i < e.length && char === e[i]) i++
-    else if (i === 0 || char !== e[i - 1]) return false
-  }
-  return i === e.length
+export const FIELD_REPAIRS_MAX = 4
+
+/** What typing a text came to. */
+export interface TypeResult {
+  /**
+   * The field was read after typing and holds exactly the text (as the page
+   * formats it). False when it could not be read: see `reason`.
+   */
+  verified: boolean
+  /** Why the field could not be read; absent when `verified`. */
+  reason?: string
 }
 
-/** The strokes that turn the field's `actual` text into `wanted`: delete back to what they share, type the rest. */
-function fixStrokes(actual: string, wanted: string): Stroke[] {
-  const a = points(actual)
-  const w = points(wanted)
-  const keep = commonStart(a, w)
-  return [...Array.from({ length: a.length - keep }, () => ({ key: 'Backspace' })), ...w.slice(keep).map(charToStroke)]
+/** The field still differs from the text after {@link FIELD_REPAIRS_MAX} fixes (the page keeps changing it). */
+export class TypingMismatch extends Error {
+  constructor(public readonly fieldLength: number, public readonly textLength: number) {
+    // Lengths only: the text may be a password.
+    super(`myuri: the field holds ${fieldLength} characters that are not the ${textLength} typed, after ${FIELD_REPAIRS_MAX} fixes`)
+    this.name = 'TypingMismatch'
+  }
+}
+
+/** Why a text's field is not read: a Tab moves the focus on. */
+function unreadable(text: string): string | null {
+  return text.includes('\t') ? 'the text has a Tab, which moves the focus to another field' : null
 }
 
 export class HumanTyper {
@@ -190,22 +191,33 @@ export class HumanTyper {
     this.timing = new KeystrokeTiming(this.sessionWpm, this.rng, options?.pauses)
   }
 
-  /** Type text with human-like timing, errors, and corrections. */
-  public async type(text: string): Promise<void> {
-    if (!text) return
+  /**
+   * Type text with human-like timing, errors, and corrections. With
+   * `TyperInput.text`, the field is read before each correction and at the end,
+   * and any difference from the text (a key the browser repeated, one that was
+   * lost) is fixed with Backspace and retyping, as a person fixes a typo, so
+   * the field holds exactly the text, as the page formats it.
+   */
+  public async type(text: string): Promise<TypeResult> {
+    if (!text) return { verified: true }
     const { strokes, actions, downAt } = planTyping(text, this.mistakeMultiplier, this.rng, this.timing)
-    const base = (this.input.text ? await this.input.text() : null) ?? null
+    const skip = unreadable(text)
+    const base = skip || !this.input.text ? null : ((await this.input.text()) ?? null)
     // What the field holds after each stroke, as the typist means it.
     const shown: string[] = []
     for (const s of strokes) shown.push(s.char === '' ? points(shown.at(-1) ?? '').slice(0, -1).join('') : (shown.at(-1) ?? '') + s.char)
-    // Before a run of Backspaces, the strokes it deletes are checked against the field: the run deletes what is there.
+    // Before a run of Backspaces, the field is checked against what it should hold: a difference is fixed in its place.
     const checks = new Map<number, () => Promise<Fix | null>>()
     if (base !== null) {
       strokes.forEach((s, i) => {
         if (s.char !== '' || (i > 0 && strokes[i - 1].char === '')) return
         let end = i
         while (end + 1 < strokes.length && strokes[end + 1].char === '') end++
-        checks.set(i, () => this.fix(base + (shown[i - 1] ?? ''), base + (shown[end] ?? ''), end))
+        checks.set(i, async () => {
+          const actual = (await this.input.text!()) ?? null
+          if (actual === null || fieldHolds(actual, base + (shown[i - 1] ?? ''))) return null
+          return { strokes: this.repairStrokes(actual, base + (shown[end] ?? '')), end }
+        })
       })
     }
     await this.play(
@@ -223,25 +235,29 @@ export class HumanTyper {
       },
       checks,
     )
-    if (base === null) return
-    // At the end, as a person looks over the field: a key the browser repeated is deleted.
-    const done = await this.fix(base + text, base + text, -1)
-    if (done) await this.play(this.timing.plan(done.strokes).actions, this.onFixAction)
+    if (skip) return { verified: false, reason: skip }
+    if (base === null) return { verified: false, reason: this.input.text ? 'no text field has the focus that the page lets myuri read' : 'the input gives no way to read the field' }
+    // At the end, as a person looks over the field: any difference is fixed.
+    const wanted = base + text
+    for (let round = 0; ; round++) {
+      const actual = (await this.input.text!()) ?? null
+      if (actual === null) return { verified: false, reason: 'the field lost the focus while it was typed in' }
+      if (fieldHolds(actual, wanted)) return { verified: true }
+      if (round === FIELD_REPAIRS_MAX) throw new TypingMismatch(points(actual).length, points(wanted).length)
+      const { backspaces, retype } = repairOf(actual, wanted)
+      const strokes = backspaces > 0 ? Array.from({ length: backspaces }, () => ({ key: 'Backspace' })) : points(retype).map(charToStroke)
+      await this.play(this.timing.plan(strokes, charToStroke(points(text).at(-1)!)).actions, this.onFixAction)
+    }
+  }
+
+  /** Backspace back to the last character of the field that is right, then type the rest. */
+  private repairStrokes(actual: string, wanted: string): Stroke[] {
+    const { backspaces, retype } = repairOf(actual, wanted)
+    return [...Array.from({ length: backspaces }, () => ({ key: 'Backspace' })), ...points(retype).map(charToStroke)]
   }
 
   private onFixAction = (a: KeyAction) => {
     if (a.type === 'down' && a.key === 'Backspace') this.onBackspaceCallback?.()
-  }
-
-  /**
-   * The strokes that leave the field holding `wanted`, when it holds what
-   * `expected` is with keys the browser repeated; null when it holds `expected`
-   * or text the page changed. `end` is the last stroke they stand for.
-   */
-  private async fix(expected: string, wanted: string, end: number): Promise<Fix | null> {
-    const actual = await this.input.text!()
-    if (actual == null || actual === expected || !repeatedKeys(expected, actual)) return null
-    return { strokes: fixStrokes(actual, wanted), end }
   }
 
   /**

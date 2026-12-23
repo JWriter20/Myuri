@@ -15,12 +15,12 @@ from .geometry import get_better_starting_position, get_random_box_point, is_poi
 from .motion.click_model import drag_carry_speed, drag_end_ms, drag_start_ms, pre_click_dwell_ms
 from .options import ClickOptions, DragOptions, MoveOptions, MoveToOptions, ScrollOptions, TypeOptions
 from .page import bounding_box_of, scroll_offset_of, until_still, viewport_of, wait_for_element
-from .page_functions import BOX_JS, FIELD_TEXT_JS, FOCUSED_FIELD_JS, SETTLE_JS, on_selector
+from .page_functions import BOX_JS, FOCUSED_FIELD_JS, SETTLE_JS, on_selector
 from .profile import profile_from_seed
 from .rng import Rng, generate_random_seed, make_rng
 from .target_os import primary_modifier
 from .types import BoundingBox, Vector, point_in_box
-from .typing_engine.typer import HumanTyper
+from .typing_engine.typer import HumanTyper, TypeResult
 
 _BOX_FIELDS = (
     "width_padding_percentage", "height_padding_percentage",
@@ -166,7 +166,7 @@ class _DriverTyperInput:
 
     async def text(self) -> Optional[str]:
         """The focused field's text, for the typer's corrections."""
-        return await self._d.evaluate(FIELD_TEXT_JS, None)
+        return await self._d.field_text()
 
 
 class Cursor:
@@ -480,15 +480,20 @@ class Cursor:
         field = await self._driver.evaluate(FOCUSED_FIELD_JS, None)
         return field["scrollTop"] if field else 0
 
-    async def type(self, text: str, selector: Optional[str] = None, options: Optional[TypeOptions] = None) -> None:
-        """Type text, optionally clicking a field first."""
+    async def type(self, text: str, selector: Optional[str] = None, options: Optional[TypeOptions] = None) -> TypeResult:
+        """Type text, optionally clicking a field first.
+
+        The field is read as it is typed and fixed until it holds exactly
+        ``text`` (see :meth:`HumanTyper.type`); the result says when it could
+        not be read, and a field the page keeps changing raises TypingMismatch.
+        """
         was_random = self._start_action()
         try:
             if selector is not None:
                 await self.click(selector, ClickOptions(timeout=_pick(options, "timeout", None), max_tries=_pick(options, "max_tries", None)))
             if _pick(options, "clear_existing", False):
                 await self._clear_focused_field(selector is not None)
-            await self._typer.type(text)
+            return await self._typer.type(text)
         finally:
             await self._end_action(was_random, 0, False)
 

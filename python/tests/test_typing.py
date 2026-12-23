@@ -17,7 +17,8 @@ from myuri.typing_engine.timing import (
     needs_shift,
     strokes_for_text,
 )
-from myuri.typing_engine.typer import HumanTyper, repeated_keys
+from myuri.typing_engine.field_check import field_holds, repair_of
+from myuri.typing_engine.typer import HumanTyper, TypingMismatch
 
 PARAGRAPH = (
     "Hello Sarah, thanks for getting back to me so quickly. I have attached the "
@@ -487,28 +488,134 @@ def test_keyup_is_sent_on_the_typing_clock_not_once_the_page_handled_the_keydown
             assert at - downs[key] < 300, key
 
 
-def test_a_field_whose_page_changes_the_text_is_left_alone():
+def test_a_field_that_shows_its_text_in_capitals_is_left_alone():
     clock = VirtualClock()
-    field = RepeatingField(clock)
 
-    class Masked(RepeatingField):
+    class Capitals(RepeatingField):
         async def text(self):
             return self.value.upper()
 
-    masked = Masked(clock)
-    asyncio.run(HumanTyper(masked, mistake_multiplier=3, rng=make_rng(7), clock=clock).type("abc def"))
-    assert masked.value == "abc def"
-    assert field.value == ""
+    field = Capitals(clock)
+    result = asyncio.run(HumanTyper(field, mistake_multiplier=3, rng=make_rng(7), clock=clock).type("abc def"))
+    assert field.value == "abc def"
+    assert result.verified
 
 
-def test_repeated_keys_tells_repeats_from_other_changes():
-    assert repeated_keys("Synthetic", "Synttttthetic")
-    assert repeated_keys("Apt 3B", "Apt 3BBBBBBBBBB")
-    assert not repeated_keys("Apt 3B", "Apt 3B")
-    assert not repeated_keys("5551234", "(555) 1234")
-    assert not repeated_keys("abc", "abcd")
+class DroppingField:
+    """A field that loses the nth keydown (Shift not counted), as a page busy with another key can."""
+
+    def __init__(self, lose):
+        self.lose = lose
+        self.value = ""
+        self.downs = 0
+
+    async def down(self, key):
+        if key == "Shift":
+            return
+        self.downs += 1
+        if self.downs == self.lose:
+            return
+        if key == "Backspace":
+            self.value = self.value[:-1]
+        elif len(key) == 1:
+            self.value += key
+
+    async def up(self, key):
+        pass
+
+    async def text(self):
+        return self.value
 
 
+class MaskedField:
+    """A field whose page keeps only digits and shows them through ``mask`` (``#`` a digit); may lose the nth keydown."""
+
+    def __init__(self, mask, lose=0):
+        self.mask = mask
+        self.lose = lose
+        self.digits = ""
+        self.downs = 0
+
+    def shown(self):
+        out, d = "", 0
+        for c in self.mask:
+            if d == len(self.digits):
+                break
+            if c == "#":
+                out += self.digits[d]
+                d += 1
+            else:
+                out += c
+        return out
+
+    async def down(self, key):
+        if key == "Shift":
+            return
+        self.downs += 1
+        if self.downs == self.lose:
+            return
+        if key == "Backspace":
+            self.digits = self.digits[:-1]
+        elif key.isdigit() and len(self.digits) < self.mask.count("#"):
+            self.digits += key
+
+    async def up(self, key):
+        pass
+
+    async def text(self):
+        return self.shown()
+
+
+def test_a_key_the_page_lost_is_retyped():
+    for lose in (2, 7, 12, 19):
+        field = DroppingField(lose)
+        result = asyncio.run(HumanTyper(field, mistake_multiplier=0, rng=make_rng(4), clock=VirtualClock()).type(STALL_TEXT))
+        assert field.value == STALL_TEXT, f"lost key {lose}"
+        assert result.verified
+
+
+def test_a_phone_mask_formatting_is_the_text_and_a_lost_digit_is_retyped():
+    clean = MaskedField("(###) ###-####")
+    asyncio.run(HumanTyper(clean, mistake_multiplier=0, rng=make_rng(5), clock=VirtualClock()).type("5551234567"))
+    assert clean.shown() == "(555) 123-4567"
+    lossy = MaskedField("(###) ###-####", 6)
+    result = asyncio.run(HumanTyper(lossy, mistake_multiplier=0, rng=make_rng(5), clock=VirtualClock()).type("5551234567"))
+    assert lossy.shown() == "(555) 123-4567"
+    assert result.verified
+
+
+def test_a_date_mask_formatting_is_the_text_with_or_without_its_slashes():
+    for text in ("12252026", "12/25/2026"):
+        lossy = MaskedField("##/##/####", 3)
+        asyncio.run(HumanTyper(lossy, mistake_multiplier=0, rng=make_rng(6), clock=VirtualClock()).type(text))
+        assert lossy.shown() == "12/25/2026", text
+
+
+def test_an_unread_field_is_reported_and_one_the_page_keeps_changing_raises():
+    class Unread(DroppingField):
+        async def text(self):
+            return None
+
+    result = asyncio.run(HumanTyper(Unread(0), mistake_multiplier=0, rng=make_rng(1), clock=VirtualClock()).type("abc"))
+    assert not result.verified
+    assert "no text field has the focus" in result.reason
+
+    class Stuck(DroppingField):
+        async def text(self):
+            return "zzz"
+
+    with pytest.raises(TypingMismatch):
+        asyncio.run(HumanTyper(Stuck(0), mistake_multiplier=0, rng=make_rng(1), clock=VirtualClock()).type("abc"))
+
+
+def test_field_holds_compares_with_the_text_as_the_page_formats_it():
+    for a, w in [("(555) 123-4567", "5551234567"), ("5551234567", "555-123-4567"), ("12/25/2026", "12252026"), ("ABC DEF", "abc def"), ("(555) 123-", "555123")]:
+        assert field_holds(a, w), (a, w)
+    for a, w in [("Synnnnnthetic", "Synthetic"), ("Syntetic", "Synthetic"), ("(555) 123-456", "5551234567"), ("1225/2026", "12/25/2026"), ("abc", "Abc"), ("ab", "a b"), ("abcx", "abc")]:
+        assert not field_holds(a, w), (a, w)
+    assert repair_of("Synnnnnthetic", "Synthetic") == (10, "thetic")
+    assert repair_of("(555) 1233-4567", "5551234567") == (6, "4567")
+    assert repair_of("(555) 123-456", "5551234567") == (0, "7")
 
 class _BusyDriver(Driver):
     """A busy page: each key is answered once the page has handled it, one after another."""

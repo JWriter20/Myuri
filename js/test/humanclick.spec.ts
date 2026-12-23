@@ -192,4 +192,61 @@ describe.skipIf(!hasChromium)('a human click in a browser', () => {
       await page.close()
     }
   })
+
+  // The page loses the 3rd character key, as a page busy with another key can.
+  const LOSE_THIRD = `<script>let n = 0; document.addEventListener('keydown', (e) => { if (e.key.length === 1 && ++n === 3) e.preventDefault() }, true)</script>`
+  const TEXT = 'Synthetic answer 7.6'
+  const typeInto = async (page: Page) => createCursor(fromPlaywright(page), { seed: 3, settings: { typing: { mistakeMultiplier: 0 } } }).type(TEXT)
+
+  it('retypes a key the page lost in an editor (contenteditable)', async () => {
+    const page = await open(`<!doctype html><html><body><div id="ed" contenteditable style="width:300px;min-height:30px"></div>${LOSE_THIRD}</body></html>`)
+    try {
+      await page.focus('#ed')
+      expect(await typeInto(page)).toEqual({ verified: true })
+      expect(await page.innerText('#ed')).toBe(TEXT)
+    } finally {
+      await page.close()
+    }
+  })
+
+  it('retypes a key the page lost in a field inside a shadow root', async () => {
+    const page = await open(`<!doctype html><html><body><x-field></x-field><script>
+      customElements.define('x-field', class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<input id="f">' } })
+    </script>${LOSE_THIRD}</body></html>`)
+    try {
+      await page.locator('x-field input').focus()
+      expect(await typeInto(page)).toEqual({ verified: true })
+      expect(await page.locator('x-field input').inputValue()).toBe(TEXT)
+    } finally {
+      await page.close()
+    }
+  })
+
+  it('retypes a key the page lost in a field in a frame of another origin', async () => {
+    const inner = `<!doctype html><input id="f">${LOSE_THIRD}`.replace(/"/g, '&quot;')
+    const page = await open(`<!doctype html><html><body><iframe sandbox="allow-scripts" srcdoc="${inner}" style="width:400px;height:100px"></iframe></body></html>`)
+    try {
+      const field = page.frameLocator('iframe').locator('#f')
+      await field.focus()
+      expect(await typeInto(page)).toEqual({ verified: true })
+      expect(await field.inputValue()).toBe(TEXT)
+    } finally {
+      await page.close()
+    }
+  })
+
+  it('says it could not read a field in a closed shadow root', async () => {
+    const page = await open(`<!doctype html><html><body><x-closed></x-closed><script>
+      customElements.define('x-closed', class extends HTMLElement { constructor() { super(); const r = this.attachShadow({ mode: 'closed' }); r.innerHTML = '<input>'; this.focusInner = () => r.querySelector('input').focus() } })
+    </script></body></html>`)
+    try {
+      await page.evaluate(() => (document.querySelector('x-closed') as any).focusInner())
+      const result = await typeInto(page)
+      expect(result.verified).toBe(false)
+      expect(result.reason).toMatch(/no text field has the focus/)
+    } finally {
+      await page.close()
+    }
+  })
 })
+

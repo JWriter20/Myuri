@@ -24,7 +24,7 @@ class FakeDriver(Driver):
         self.calls = []
         # Text of the focused field (RECT); Backspace empties it, as it would
         # once triple-click has selected everything.
-        self.field_text = field_text
+        self.field_value = field_text
 
     async def move(self, x, y):
         self.calls.append(("move", x, y))
@@ -35,7 +35,7 @@ class FakeDriver(Driver):
     async def down(self, key):
         self.calls.append(("down", key))
         if key == "Backspace":
-            self.field_text = ""
+            self.field_value = ""
 
     async def up(self, key):
         self.calls.append(("up", key))
@@ -52,7 +52,7 @@ class FakeDriver(Driver):
         if js == FOCUSED_FIELD_JS:
             return {
                 "box": dict(RECT),
-                "empty": self.field_text == "",
+                "empty": self.field_value == "",
                 "selection": "all",
                 "lines": 1,
                 "visualLines": 1,

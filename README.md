@@ -166,11 +166,20 @@ Each action fires at its planned time on an absolute clock, so driver round-trip
 add to every gap. A key goes up on that clock too, not once the page has handled its keydown,
 so a busy page can't hold a key down long enough for the browser to repeat it.
 
-Before each typo correction and at the end, the typer reads the focused field. A host that stalls
-between a keydown and its keyup (a blocked event loop) can still hold a key past the browser's
-repeat delay. When the field holds the text with keys repeated, the correction deletes back to
-what the field really holds and retypes the rest, so the field ends with exactly the text. A field
-whose page changes the text, as a mask does, is left alone.
+Before each typo correction and at the end, the typer reads the focused field and compares it
+with the text, or with what the page's own formatting makes of it (a phone mask's brackets and
+dashes, a field that drops separators, one in capitals). Any other difference, a key the browser
+repeated because the host stalled before its keyup or a key the page lost, is fixed the way a
+person fixes a typo: Backspace back to the last right character, then retype the rest, with human
+timing. So the field ends holding exactly the text. Letters and digits must always match; only
+spaces and punctuation may be the page's.
+
+`cursor.type()` resolves to `{ verified }`. The field is read in open shadow roots and in frames,
+including frames of another origin with the Playwright drivers. When it can't be read (a closed
+shadow root, a frame of another origin with the Puppeteer or CDP driver, no text field focused, or
+a text with a Tab, which moves the focus), `verified` is false and `reason` says why. A field the
+page keeps changing throws `TypingMismatch` after `FIELD_REPAIRS_MAX` fixes; the message gives
+lengths only, never the text.
 
 `cursor.key('Enter')` presses a key or chord ('Control+a') the same way: with a person's hold,
 its keyup on the typing clock.

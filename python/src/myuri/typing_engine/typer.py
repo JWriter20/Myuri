@@ -40,6 +40,7 @@ from ..rng import gaussian
 from ..settings import TypingPauses
 from .config import DEFAULT_WPM, WPM_STD
 from .markov import MarkovTyper, TypingEvent
+from .field_check import field_holds, repair_of
 from .timing import KeyAction, KeystrokeTiming, Stroke, char_to_stroke, needs_shift
 
 Rng = Callable[[], float]
@@ -136,34 +137,46 @@ class _Fix:
     end: int
 
 
-def _common_start(a: str, b: str) -> int:
-    i = 0
-    while i < len(a) and i < len(b) and a[i] == b[i]:
-        i += 1
-    return i
+FIELD_REPAIRS_MAX = 4
+"""Times the typer looks over the field and fixes it at the end before it gives up.
+
+A fix that deletes is looked at again before retyping: a mask's Backspace may
+take its own separator or a digit with it."""
 
 
-def repeated_keys(expected: str, actual: str) -> bool:
-    """Whether ``actual`` is ``expected`` with some characters repeated in place.
+@dataclass
+class TypeResult:
+    """What typing a text came to.
 
-    As a browser repeats a key held past its repeat delay. Anything else (a mask
-    that formats the text, an autocompletion) is the page's, and is left alone.
+    ``verified``: the field was read after typing and holds exactly the text
+    (as the page formats it). False when it could not be read: see ``reason``.
     """
-    if len(actual) <= len(expected):
-        return False
-    i = 0
-    for char in actual:
-        if i < len(expected) and char == expected[i]:
-            i += 1
-        elif i == 0 or char != expected[i - 1]:
-            return False
-    return i == len(expected)
+
+    verified: bool
+    reason: Optional[str] = None
 
 
-def _fix_strokes(actual: str, wanted: str) -> List[Stroke]:
-    """The strokes that turn the field's ``actual`` text into ``wanted``."""
-    keep = _common_start(actual, wanted)
-    return [Stroke("Backspace") for _ in range(len(actual) - keep)] + [char_to_stroke(c) for c in wanted[keep:]]
+class TypingMismatch(Exception):
+    """The field still differs from the text after FIELD_REPAIRS_MAX fixes (the page keeps changing it)."""
+
+    def __init__(self, field_length: int, text_length: int) -> None:
+        # Lengths only: the text may be a password.
+        super().__init__(
+            f"myuri: the field holds {field_length} characters that are not the {text_length} typed, "
+            f"after {FIELD_REPAIRS_MAX} fixes"
+        )
+        self.field_length = field_length
+        self.text_length = text_length
+
+
+def _unreadable(text: str) -> Optional[str]:
+    """Why a text's field is not read: a Tab moves the focus on."""
+    return "the text has a Tab, which moves the focus to another field" if "\t" in text else None
+
+
+def _repair_strokes(actual: str, wanted: str) -> List[Stroke]:
+    backspaces, retype = repair_of(actual, wanted)
+    return [Stroke("Backspace") for _ in range(backspaces)] + [char_to_stroke(c) for c in retype]
 
 
 class HumanTyper:
@@ -193,21 +206,29 @@ class HumanTyper:
         self._session_wpm = draw_session_wpm(self._rng, self._wpm)
         self._timing = KeystrokeTiming(self._session_wpm, self._rng, pauses)
 
-    async def type(self, text: str) -> None:
-        """Type text with human-like timing, errors, and corrections."""
+    async def type(self, text: str) -> TypeResult:
+        """Type text with human-like timing, errors, and corrections.
+
+        With ``TyperInput.text``, the field is read before each correction and
+        at the end, and any difference from the text (a key the browser
+        repeated, one that was lost) is fixed with Backspace and retyping, as a
+        person fixes a typo, so the field holds exactly the text, as the page
+        formats it.
+        """
         if not text:
-            return
+            return TypeResult(True)
         strokes, actions, down_at = plan_typing(text, self._mistake_multiplier, self._rng, self._timing)
         read = getattr(self._input, "text", None)
-        base = await read() if read is not None else None
+        skip = _unreadable(text)
+        base = await read() if read is not None and not skip else None
         # What the field holds after each stroke, as the typist means it.
         shown: List[str] = []
         for st in strokes:
             prev = shown[-1] if shown else ""
             shown.append(prev[:-1] if st.char == "" else prev + st.char)
-        # Before a run of Backspaces, the strokes it deletes are checked against the field: the run deletes what is there.
+        # Before a run of Backspaces, the field is checked against what it should hold: a difference is fixed in its place.
         checks: Dict[int, Callable[[], Awaitable[Optional[_Fix]]]] = {}
-        if base is not None:
+        if base is not None and read is not None:
             for i, st in enumerate(strokes):
                 if st.char != "" or (i > 0 and strokes[i - 1].char == ""):
                     continue
@@ -215,8 +236,11 @@ class HumanTyper:
                 while end + 1 < len(strokes) and strokes[end + 1].char == "":
                     end += 1
 
-                def check(i: int = i, end: int = end, base: str = base) -> Awaitable[Optional[_Fix]]:
-                    return self._fix(base + (shown[i - 1] if i else ""), base + shown[end], end)
+                async def check(i: int = i, end: int = end, base: str = base) -> Optional[_Fix]:
+                    actual = await read()  # type: ignore[misc]
+                    if actual is None or field_holds(actual, base + (shown[i - 1] if i else "")):
+                        return None
+                    return _Fix(_repair_strokes(actual, base + shown[end]), end)
 
                 checks[i] = check
 
@@ -235,28 +259,34 @@ class HumanTyper:
                 self._on_mistake(info.event.chars)
 
         await self._play(actions, on_action, checks)
-        if base is None:
-            return
-        # At the end, as a person looks over the field: a key the browser repeated is deleted.
-        done = await self._fix(base + text, base + text, -1)
-        if done is not None:
-            await self._play(self._timing.plan(done.strokes)[0], self._on_fix_action)
+        if skip:
+            return TypeResult(False, skip)
+        if base is None or read is None:
+            return TypeResult(
+                False,
+                "no text field has the focus that the page lets myuri read"
+                if read is not None
+                else "the input gives no way to read the field",
+            )
+        # At the end, as a person looks over the field: any difference is fixed.
+        wanted = base + text
+        last = char_to_stroke(text[-1])
+        for round_ in range(FIELD_REPAIRS_MAX + 1):
+            actual = await read()
+            if actual is None:
+                return TypeResult(False, "the field lost the focus while it was typed in")
+            if field_holds(actual, wanted):
+                return TypeResult(True)
+            if round_ == FIELD_REPAIRS_MAX:
+                raise TypingMismatch(len(actual), len(wanted))
+            backspaces, retype = repair_of(actual, wanted)
+            fix = [Stroke("Backspace") for _ in range(backspaces)] if backspaces else [char_to_stroke(c) for c in retype]
+            await self._play(self._timing.plan(fix, last)[0], self._on_fix_action)
+        raise AssertionError("unreachable")
 
     def _on_fix_action(self, a: KeyAction) -> None:
         if a.type == "down" and a.key == "Backspace" and self._on_backspace is not None:
             self._on_backspace()
-
-    async def _fix(self, expected: str, wanted: str, end: int) -> Optional[_Fix]:
-        """The strokes that leave the field holding ``wanted``.
-
-        When it holds what ``expected`` is with keys the browser repeated; None
-        when it holds ``expected`` or text the page changed. ``end`` is the last
-        stroke they stand for.
-        """
-        actual = await self._input.text()  # type: ignore[attr-defined]
-        if actual is None or actual == expected or not repeated_keys(expected, actual):
-            return None
-        return _Fix(_fix_strokes(actual, wanted), end)
 
     async def _play(
         self,

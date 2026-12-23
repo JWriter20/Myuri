@@ -247,10 +247,12 @@ export interface FocusedField {
  */
 /**
  * The focused text field's text (an input's or textarea's value, an editor's
- * text), through shadow roots and same-origin frames; null when no text field
- * has the focus. The typer reads it to correct what it typed.
+ * text), through open shadow roots and same-origin frames; null when no text
+ * field has the focus or it is in a closed shadow root; `{ frame: true }` when
+ * the focus is in a frame this document cannot enter (another origin), whose
+ * own document a driver reads. The typer reads it to correct what it typed.
  */
-export const FIELD_TEXT_JS = (): string | null => {
+export const FIELD_TEXT_JS = (): string | null | { frame: true } => {
   let el = document.activeElement as HTMLElement | null
   for (;;) {
     if (!el) return null
@@ -262,7 +264,8 @@ export const FIELD_TEXT_JS = (): string | null => {
       } catch {
         doc = null
       }
-      el = (doc?.activeElement as HTMLElement | null) ?? null
+      if (!doc) return { frame: true }
+      el = doc.activeElement as HTMLElement | null
     } else break
   }
   if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') return (el as HTMLInputElement).value

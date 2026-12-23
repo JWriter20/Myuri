@@ -10,8 +10,36 @@ import asyncio
 from typing import Any, Optional
 
 from ..motion.click_model import default_click_hold_ms
+from ..page_functions import FIELD_TEXT_JS
 from .base import Driver
 
+
+
+# Whether an iframe element has the focus of its document, through open shadow roots.
+_HOLDS_FOCUS_JS = """(frame) => {
+  let el = frame.ownerDocument.activeElement
+  while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement
+  return el === frame
+}"""
+
+
+async def _field_text_in(frame: Any) -> Optional[str]:
+    """The focused field's text in ``frame``, going into the frame of another origin that has the focus."""
+    text = await frame.evaluate(FIELD_TEXT_JS, None)
+    if text is None or isinstance(text, str):
+        return text
+    for child in frame.child_frames:
+        try:
+            element = await child.frame_element()
+        except Exception:
+            continue
+        try:
+            focused = await element.evaluate(_HOLDS_FOCUS_JS)
+        finally:
+            await element.dispose()
+        if focused:
+            return await _field_text_in(child)
+    return None
 
 
 class PlaywrightDriver(Driver):
@@ -33,6 +61,12 @@ class PlaywrightDriver(Driver):
 
     async def mouse_up(self, button: str = "left") -> None:
         await self._page.mouse.up(button=button)
+
+    async def field_text(self) -> Optional[str]:
+        main = getattr(self._page, "main_frame", None)
+        if main is None:
+            return await super().field_text()
+        return await _field_text_in(main)
 
     async def down(self, key: str) -> None:
         await self._page.keyboard.down(key)

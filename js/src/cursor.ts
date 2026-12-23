@@ -5,13 +5,13 @@ import { driverFromPage } from './drivers/index.js'
 import { resolveSettings, type MyuriSettings, type DeepPartial } from './settings.js'
 import { generateProfile } from './profile.js'
 import { boundingBoxOf, scrollOffsetOf, untilStill, viewportOf, waitForElement } from './page.js'
-import { BOX_JS, FIELD_TEXT_JS, FOCUSED_FIELD_JS, onSelector, SETTLE_JS, type SettleArgs } from './page-functions.js'
+import { BOX_JS, FOCUSED_FIELD_JS, onSelector, SETTLE_JS, type SettleArgs } from './page-functions.js'
 import { Actions, type Host, SETTLE_FRAMES, type Step, wheelScaleFrom } from './actions.js'
 import type { BoundingBox as Box } from './math.js'
 import { getRandomBoxPoint, getBetterStartingPosition, isPointExcluded } from './geometry.js'
 import { dragCarrySpeed, dragEndMs, dragStartMs, preClickDwellMs } from './motion/click-model.js'
 import { primaryModifier, type Os } from './target-os.js'
-import { HumanTyper, type TyperInput } from './typing/typer.js'
+import { HumanTyper, type TypeResult, type TyperInput } from './typing/typer.js'
 import type {
   BoxOptions,
   MoveOptions,
@@ -202,7 +202,7 @@ export class Cursor {
       down: (key) => this.driver.down(key),
       up: (key) => this.driver.up(key),
       insertText: (text) => this.driver.insertText(text),
-      text: () => this.driver.evaluate(FIELD_TEXT_JS, null),
+      text: () => this.driver.fieldText(),
     }
     this.typer = new HumanTyper(typerInput, {
       wpm: this.settings.typing.wpm,
@@ -524,14 +524,19 @@ export class Cursor {
     }
   }
 
-  /** Type text, optionally clicking a field first. */
-  async type(text: string, selector?: string, options?: TypeOptions): Promise<void> {
+  /**
+   * Type text, optionally clicking a field first. The field is read as it is
+   * typed and fixed until it holds exactly `text` (see `HumanTyper.type`); the
+   * result says when it could not be read, and a field the page keeps changing
+   * throws `TypingMismatch`.
+   */
+  async type(text: string, selector?: string, options?: TypeOptions): Promise<TypeResult> {
     const opts: TypeOptions = { ...this.defaults.type, ...options }
     const wasRandom = this.startAction()
     try {
       if (selector != null) await this.click(selector, { timeout: opts.timeout, maxTries: opts.maxTries })
       if (opts.clearExisting) await this.clearFocusedField(selector != null)
-      await this.typer.type(text)
+      return await this.typer.type(text)
     } finally {
       await this.endAction(wasRandom, { moveDelay: 0, randomizeMoveDelay: false })
     }
