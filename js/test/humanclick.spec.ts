@@ -181,4 +181,15 @@ describe.skipIf(!hasChromium)('a human click in a browser', () => {
       await page.close()
     }
   })
+
+  it('finishes a click whose press leaves the page (a submit, a link)', async () => {
+    const page = await open(`<!doctype html><html><body><button id="go" style="margin:200px;width:120px;height:40px" onclick="location.reload()">Go</button></body></html>`)
+    try {
+      const reloaded = page.waitForEvent('load')
+      await createCursor(fromPlaywright(page), { seed: 4 }).click('#go')
+      await reloaded
+    } finally {
+      await page.close()
+    }
+  })
 })

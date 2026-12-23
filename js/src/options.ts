@@ -42,15 +42,15 @@ export interface ClickOptions extends MoveOptions {
   holdMs?: number
   /**
    * ms to wait after the click before the next action, a pause of the
-   * caller's. Default: until the page has drawn what the click changed (two
-   * animation frames), never a fixed time.
+   * caller's. Default: none; the next action waits for what it needs, never a
+   * fixed time.
    */
   waitForClick?: number
 }
 
 export interface DragOptions extends MoveOptions {
   button?: 'left' | 'right' | 'middle'
-  /** ms to wait after releasing before the next action. Default: until the page has drawn the drop (two animation frames). */
+  /** ms to wait after releasing before the next action. Default: none, as for `ClickOptions.waitForClick`. */
   waitForRelease?: number
 }
 

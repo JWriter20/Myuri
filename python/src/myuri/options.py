@@ -68,8 +68,8 @@ class ClickOptions(MoveOptions):
     per click from recorded people (median ~97 ms). Set it for a long press."""
     wait_for_click: Optional[float] = None
     """ms to wait after the click before the next action, a pause of the
-    caller's. Default: until the page has drawn what the click changed (two
-    animation frames), never a fixed time."""
+    caller's. Default: none; the next action waits for what it needs, never a
+    fixed time."""
 
 
 @dataclass
@@ -78,8 +78,8 @@ class DragOptions(MoveOptions):
 
     button: Optional[MouseButton] = None
     wait_for_release: Optional[float] = None
-    """ms to wait after releasing before the next action. Default: until the
-    page has drawn the drop (two animation frames)."""
+    """ms to wait after releasing before the next action. Default: none, as
+    for ``wait_for_click``."""
 
 
 @dataclass

@@ -14,7 +14,7 @@ from .drivers.playwright import driver_from_page
 from .geometry import get_better_starting_position, get_random_box_point, is_point_excluded
 from .motion.click_model import drag_carry_speed, drag_end_ms, drag_start_ms, pre_click_dwell_ms
 from .options import ClickOptions, DragOptions, MoveOptions, MoveToOptions, ScrollOptions, TypeOptions
-from .page import bounding_box_of, next_frames, scroll_offset_of, until_still, viewport_of, wait_for_element
+from .page import bounding_box_of, scroll_offset_of, until_still, viewport_of, wait_for_element
 from .page_functions import BOX_JS, FIELD_TEXT_JS, FOCUSED_FIELD_JS, SETTLE_JS, on_selector
 from .profile import profile_from_seed
 from .rng import Rng, generate_random_seed, make_rng
@@ -28,8 +28,6 @@ _BOX_FIELDS = (
 )
 _PRESENT = on_selector("() => true")
 
-AFTER_INPUT_FRAMES = 2
-"""Animation frames waited after a press or paste for the page to draw what it changed."""
 _FIELD_FLICKS = 6
 """Flicks of the wheel at most to bring a field's text back to its top before a triple-click."""
 
@@ -411,13 +409,13 @@ class Cursor:
             await self._end_action(was_random, _pick(options, "move_delay", 0), _pick(options, "randomize_move_delay", True))
 
     async def _after_input(self, ms: Optional[float] = None) -> None:
-        """After a press or a paste: the caller's own pause when it gives one,
-        else until the page has drawn what the input changed
-        (``AFTER_INPUT_FRAMES`` animation frames), never a fixed time of myuri's."""
+        """After a press or a paste: the caller's own pause when it gives one, else none.
+
+        The next action waits for what it needs (a target that settled, a field
+        to read); a wait here would read a page the input may be leaving (a
+        click on a link or a submit button)."""
         if ms is not None:
             await _delay(ms)
-        else:
-            await next_frames(self._driver, AFTER_INPUT_FRAMES)
 
     # ---- typing ----
     async def _clear_focused_field(self, focus_clicked: bool) -> None:

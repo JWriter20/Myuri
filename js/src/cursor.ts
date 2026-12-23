@@ -4,7 +4,7 @@ import { type Driver, type MouseButton, type ResolvedDriver, defineDriver } from
 import { driverFromPage } from './drivers/index.js'
 import { resolveSettings, type MyuriSettings, type DeepPartial } from './settings.js'
 import { generateProfile } from './profile.js'
-import { boundingBoxOf, nextFrames, scrollOffsetOf, untilStill, viewportOf, waitForElement } from './page.js'
+import { boundingBoxOf, scrollOffsetOf, untilStill, viewportOf, waitForElement } from './page.js'
 import { BOX_JS, FIELD_TEXT_JS, FOCUSED_FIELD_JS, onSelector, SETTLE_JS, type SettleArgs } from './page-functions.js'
 import { Actions, type Host, SETTLE_FRAMES, type Step, wheelScaleFrom } from './actions.js'
 import type { BoundingBox as Box } from './math.js'
@@ -122,8 +122,6 @@ class CursorActions extends Actions<string> {
     if (this.wheelScale == null) this.wheelScale = wheelScaleFrom(sent, moved)
   }
 }
-/** Animation frames waited after a press or paste for the page to draw what it changed. */
-export const AFTER_INPUT_FRAMES = 2
 /** Flicks of the wheel at most to bring a field's text back to its top before a triple-click. */
 const FIELD_FLICKS = 6
 
@@ -458,12 +456,12 @@ export class Cursor {
 
   /**
    * After a press or a paste: the caller's own pause when it gives one, else
-   * until the page has drawn what the input changed (`AFTER_INPUT_FRAMES`
-   * animation frames), never a fixed time of myuri's.
+   * none. The next action waits for what it needs (a target that settled, a
+   * field to read); a wait here would read a page the input may be leaving (a
+   * click on a link or a submit button).
    */
   private async afterInput(ms?: number): Promise<void> {
     if (ms !== undefined) await delay(ms)
-    else await nextFrames(this.driver, AFTER_INPUT_FRAMES)
   }
 
   // ---- typing -------------------------------------------------------------
