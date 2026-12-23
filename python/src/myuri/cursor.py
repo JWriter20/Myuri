@@ -8,14 +8,14 @@ import time
 from contextlib import contextmanager
 from typing import Any, Iterator, List, Optional, Union
 
-from .actions import Actions, Flow, wheel_scale_from
+from .actions import SETTLE_FRAMES, Actions, Flow, wheel_scale_from
 from .drivers.base import Driver, _accepts_positional, define_driver  # noqa: F401 (re-exported convenience)
 from .drivers.playwright import driver_from_page
 from .geometry import get_better_starting_position, get_random_box_point, is_point_excluded
 from .motion.click_model import drag_carry_speed, drag_end_ms, drag_start_ms, pre_click_dwell_ms
 from .options import ClickOptions, DragOptions, MoveOptions, MoveToOptions, ScrollOptions, TypeOptions
-from .page import bounding_box_of, scroll_offset_of, viewport_of, wait_for_element
-from .page_functions import FOCUSED_FIELD_JS, on_selector
+from .page import bounding_box_of, next_frames, scroll_offset_of, until_still, viewport_of, wait_for_element
+from .page_functions import BOX_JS, FOCUSED_FIELD_JS, SETTLE_JS, on_selector
 from .profile import profile_from_seed
 from .rng import Rng, generate_random_seed, make_rng
 from .target_os import primary_modifier
@@ -27,6 +27,11 @@ _BOX_FIELDS = (
     "padding_left", "padding_right", "padding_top", "padding_bottom",
 )
 _PRESENT = on_selector("() => true")
+
+AFTER_INPUT_FRAMES = 2
+"""Animation frames waited after a press or paste for the page to draw what it changed."""
+_FIELD_FLICKS = 6
+"""Flicks of the wheel at most to bring a field's text back to its top before a triple-click."""
 
 
 async def _delay(ms: float) -> None:
@@ -127,29 +132,16 @@ class _CursorActions(Actions):
         host = self.host
         steps, sent = self._wheel_plan(dx, dy)
         pre = yield scroll_offset_of(host.driver)
+        page = yield host.evaluate("html", BOX_JS, None)
         yield from self.play(steps)
         yield host.landed()
         self._wheel_sent = sent
-        moved = (yield self._settle(pre)) - pre
+        # The page's scroll once it stops moving (a container scroll leaves it still), by its frames.
+        yield host.evaluate("html", SETTLE_JS, {**SETTLE_FRAMES, "from": page})
+        moved = (yield scroll_offset_of(host.driver)) - pre
         # Clamped: a first scroll cut short by the end of the page would inflate every later one.
         if self.wheel_scale is None:
             self.wheel_scale = wheel_scale_from(sent, moved)
-
-    async def _settle(self, previous: float) -> float:
-        """The page's scroll offset once it stops moving (a container scroll leaves it still)."""
-        last = previous
-        stable = 0
-        deadline = time.monotonic() + 0.6
-        while True:
-            await _delay(40)
-            cur = await scroll_offset_of(self.host.driver)
-            if cur == last:
-                stable += 1
-            else:
-                stable = 0
-                last = cur
-            if stable >= 3 or time.monotonic() >= deadline:
-                return cur
 
 
 def _pick(opt: Any, name: str, default: Any) -> Any:
@@ -396,7 +388,7 @@ class Cursor:
                         await self._driver.mouse_up(button)
                     except Exception:
                         pass
-            await _delay(_pick(opts, "wait_for_release", 50))
+            await self._after_input(_pick(opts, "wait_for_release", None))
         finally:
             await self._end_action(was_random, 0, False)
 
@@ -410,9 +402,18 @@ class Cursor:
             else:
                 with self._tuned(hold_ms=_pick(options, "hold_ms", None)):
                     await self._actions.run(self._actions.press(_pick(options, "button", "left"), count))
-            await _delay(max(_pick(options, "wait_for_click", 50), 15))
+            await self._after_input(_pick(options, "wait_for_click", None))
         finally:
             await self._end_action(was_random, _pick(options, "move_delay", 0), _pick(options, "randomize_move_delay", True))
+
+    async def _after_input(self, ms: Optional[float] = None) -> None:
+        """After a press or a paste: the caller's own pause when it gives one,
+        else until the page has drawn what the input changed
+        (``AFTER_INPUT_FRAMES`` animation frames), never a fixed time of myuri's."""
+        if ms is not None:
+            await _delay(ms)
+        else:
+            await next_frames(self._driver, AFTER_INPUT_FRAMES)
 
     # ---- typing ----
     async def _clear_focused_field(self, focus_clicked: bool) -> None:
@@ -445,11 +446,12 @@ class Cursor:
                 # wheel the field back to its top if needed, then triple-click
                 # there. One line in a textarea or editor needs it too unless
                 # the cursor is already on the text (see firstLineSpan).
-                for _ in range(30):
+                # The cursor is over the field, so the wheel scrolls it; each flick is waited for to land.
+                for _ in range(_FIELD_FLICKS):
                     if field["scrollTop"] <= 0:
                         break
-                    await self._driver.wheel(0, -min(field["scrollTop"], 80 + self._rng() * 80))
-                    await _delay(30 + self._rng() * 40)
+                    await self._actions.run(self._actions.wheel(0, -field["scrollTop"]))
+                    await until_still(self._driver, self._focused_scroll_top)
                     field = await self._driver.evaluate(FOCUSED_FIELD_JS, None) or field
                 first = field["firstLine"]
                 await self._glide(Vector(first["x"] + self._rng() * 12, first["y"] + (self._rng() - 0.5) * 3))
@@ -472,12 +474,16 @@ class Cursor:
         if not (after and after["empty"]):
             raise RuntimeError("myuri: clear_existing could not empty the focused field")
 
+    async def _focused_scroll_top(self) -> float:
+        field = await self._driver.evaluate(FOCUSED_FIELD_JS, None)
+        return field["scrollTop"] if field else 0
+
     async def type(self, text: str, selector: Optional[str] = None, options: Optional[TypeOptions] = None) -> None:
         """Type text, optionally clicking a field first."""
         was_random = self._start_action()
         try:
             if selector is not None:
-                await self.click(selector, ClickOptions(wait_for_click=30, timeout=_pick(options, "timeout", None), max_tries=_pick(options, "max_tries", None)))
+                await self.click(selector, ClickOptions(timeout=_pick(options, "timeout", None), max_tries=_pick(options, "max_tries", None)))
             if _pick(options, "clear_existing", False):
                 await self._clear_focused_field(selector is not None)
             await self._typer.type(text)
@@ -489,9 +495,9 @@ class Cursor:
         was_random = self._start_action()
         try:
             if selector is not None:
-                await self.click(selector, ClickOptions(wait_for_click=30))
+                await self.click(selector)
             await self._driver.insert_text(value)
-            await _delay(self._rng() * 25 + 25)
+            await self._after_input()
         finally:
             await self._end_action(was_random, 0, False)
 

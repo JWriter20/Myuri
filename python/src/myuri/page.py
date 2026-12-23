@@ -5,12 +5,12 @@ where mouse input is dispatched.
 """
 from __future__ import annotations
 
-import asyncio
 import time
-from typing import Optional
+from typing import Any, Awaitable, Callable, Optional
 
+from .actions import SETTLE_FRAMES
 from .drivers.base import Driver
-from .page_functions import BOX_JS, on_selector
+from .page_functions import BOX_JS, FRAMES_JS, on_selector
 from .types import BoundingBox, ViewportSize
 
 _VIEWPORT_JS = (
@@ -39,8 +39,30 @@ async def scroll_offset_of(driver: Driver) -> float:
     return await driver.evaluate("() => window.scrollY", None)
 
 
+async def next_frames(driver: Driver, frames: int) -> None:
+    """Wait for the page to draw ``frames`` animation frames (``FRAMES_JS``)."""
+    await driver.evaluate(FRAMES_JS, {"frames": frames, "timeout": SETTLE_FRAMES["timeout"]})
+
+
+async def until_still(driver: Driver, read: Callable[[], Awaitable[Any]]) -> Any:
+    """Read ``read`` once a frame until it gives the same value
+    ``SETTLE_FRAMES["still"]`` frames in a row, or ``SETTLE_FRAMES["timeout"]``
+    ms pass. Returns the last value."""
+    deadline = time.monotonic() + SETTLE_FRAMES["timeout"] / 1000.0
+    last = await read()
+    same = 0
+    while same < SETTLE_FRAMES["still"] and time.monotonic() < deadline:
+        await next_frames(driver, 1)
+        now = await read()
+        if now == last:
+            same += 1
+        else:
+            same, last = 0, now
+    return last
+
+
 async def wait_for_element(driver: Driver, selector: str, timeout: float) -> bool:
-    """Poll until the selector names an element with a size, or ``timeout`` ms pass. Returns whether it did."""
+    """Look once a frame until the selector names an element with a size, or ``timeout`` ms pass. Returns whether it did."""
     deadline = time.monotonic() + timeout / 1000.0
     while True:
         if driver.is_closed():
@@ -49,4 +71,4 @@ async def wait_for_element(driver: Driver, selector: str, timeout: float) -> boo
             return True
         if time.monotonic() >= deadline:
             return False
-        await asyncio.sleep(0.05)
+        await next_frames(driver, 1)

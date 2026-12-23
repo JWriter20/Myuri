@@ -271,10 +271,15 @@ const click = planClick(rng, { clickCount: 2 })
 ## Smart actions on your own host
 
 `Actions` is what a Cursor runs: the timing and motion of every input, and the decisions
-around a click. A click scrolls the element into view with the wheel, picks a point a
-person would, checks that a press there reaches the element (nothing covers it), and tries
-again after a short wait when it does not, as Playwright retries an action. A miss throws
-`Missed` with the reason. The host only sends each event, so the same actions run on a
+around a click, made as a person makes them. A click wheels the element into view over
+whichever scroller can move it (a nested list, a list that hides its overflow and scrolls
+by the page's own wheel handler, a frame or the page), flick after flick while it comes
+closer, and waits for each scroll to land by the page's animation frames. It picks a point
+in the part of the element that is on top (not under a caption or bar), checks that a press
+there reaches the element once the cursor is there and again just before the button goes
+down, and when it does not, waits for the element to settle, pauses as a person looking
+again would, and aims anew. A miss throws `Missed` with the reason. No step waits a fixed
+time: waits are for the page's frames, or drawn from recorded people. The host only sends each event, so the same actions run on a
 browser that shapes its own input (Camoufox does) or on anything else that can move a
 mouse and run JS in a page.
 
@@ -283,7 +288,8 @@ A host has `move`, `click(button, clickCount, holdMs)`, `down`, `up`, `wheel`, `
 element), `offset(target)` (the target's window offset from the page, or null when it has
 no element), `viewport()`, `now()` (ms) and `sleep(ms)`. A target is whatever the host
 resolves: a selector, a Playwright locator. The page functions are `SCROLL_PLAN_JS`,
-`HIT_TEST_JS` and `FRAME_VIEW_JS`; the Python package runs the same source as the JS one.
+`HIT_TEST_JS`, `FRAME_VIEW_JS` and `SETTLE_JS` (which returns a promise, for `evaluate` to
+await); the Python package runs the same source as the JS one.
 
 A page function sees only its own window, so a host whose targets can be in frames also
 has `frames(target)`: the frame elements around the target's window, innermost first, as
@@ -293,9 +299,11 @@ frame cuts off or something covers there is a miss, not a press on the page behi
 to show wherever the page does.
 
 Humanized actions only do what real input can do: they turn the wheel, move the pointer and
-press keys, and never scroll from script or press through what covers a target. So a target
-that no wheel brings into view (its frame or box hides its overflow, or the frame says
-`scrolling="no"`) is a `Missed`, as it is out of a person's reach. That holds for the
+press keys, and never scroll from script or press through what covers a target. A box that hides
+its overflow is wheeled as a person would, for the page's own wheel handler to scroll (a
+virtual list), so a target that no wheel brings into view (such a box with no handler, a
+frame that hides its overflow or says `scrolling="no"`) is a `Missed`, as it is out of a
+person's reach. That holds for the
 default parts. A part you replace does what you write (an `intoView` of your own can scroll
 from script), and `force: true` skips the check that the press reaches the target, so both
 are yours to keep within the rule.

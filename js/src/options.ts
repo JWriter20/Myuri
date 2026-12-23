@@ -40,13 +40,17 @@ export interface ClickOptions extends MoveOptions {
    * per click from recorded people (median ~97 ms). Set it for a long press.
    */
   holdMs?: number
-  /** ms to wait after the click before the next action. */
+  /**
+   * ms to wait after the click before the next action, a pause of the
+   * caller's. Default: until the page has drawn what the click changed (two
+   * animation frames), never a fixed time.
+   */
   waitForClick?: number
 }
 
 export interface DragOptions extends MoveOptions {
   button?: 'left' | 'right' | 'middle'
-  /** ms to wait after releasing before the next action. Default 50. */
+  /** ms to wait after releasing before the next action. Default: until the page has drawn the drop (two animation frames). */
   waitForRelease?: number
 }
 
@@ -68,7 +72,7 @@ export interface ScrollOptions {
   realism?: { speedIrregularity?: number }
   /** ms to wait for the element. Default 10000. */
   timeout?: number
-  /** Scroll passes before giving up. Default 3. */
+  /** Scroll passes that bring the element no closer before giving up (a pass that does is not counted). Default 3. */
   maxTries?: number
 }
 

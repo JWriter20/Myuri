@@ -1,6 +1,7 @@
 import { type ResolvedDriver } from './drivers/types.js'
 import type { BoundingBox, ViewportSize } from './math.js'
-import { BOX_JS, onSelector } from './page-functions.js'
+import { SETTLE_FRAMES } from './actions.js'
+import { BOX_JS, FRAMES_JS, onSelector } from './page-functions.js'
 
 /**
  * The Cursor's reads of the page, each one `driver.evaluate`, so a driver
@@ -34,13 +35,37 @@ export async function scrollOffsetOf(driver: ResolvedDriver): Promise<number> {
   return await driver.evaluate(() => window.scrollY, null)
 }
 
-/** Poll until the selector names an element with a size, or `timeout` ms pass. Returns whether it did. */
+/** Wait for the page to draw `frames` animation frames (`FRAMES_JS`). */
+export async function nextFrames(driver: ResolvedDriver, frames: number): Promise<void> {
+  await driver.evaluate(FRAMES_JS, { frames, timeout: SETTLE_FRAMES.timeout })
+}
+
+/**
+ * Read `read` once a frame until it gives the same value `SETTLE_FRAMES.still`
+ * frames in a row, or `SETTLE_FRAMES.timeout` ms pass. Returns the last value.
+ */
+export async function untilStill<V>(driver: ResolvedDriver, read: () => Promise<V>): Promise<V> {
+  const deadline = performance.now() + SETTLE_FRAMES.timeout
+  let last = await read()
+  for (let same = 0; same < SETTLE_FRAMES.still && performance.now() < deadline; ) {
+    await nextFrames(driver, 1)
+    const now = await read()
+    if (now === last) same++
+    else {
+      same = 0
+      last = now
+    }
+  }
+  return last
+}
+
+/** Look once a frame until the selector names an element with a size, or `timeout` ms pass. Returns whether it did. */
 export async function waitForElement(driver: ResolvedDriver, selector: string, timeout: number): Promise<boolean> {
-  const deadline = Date.now() + timeout
+  const deadline = performance.now() + timeout
   for (;;) {
     if (driver.isClosed()) return false
     if (await boundingBoxOf(driver, selector)) return true
-    if (Date.now() >= deadline) return false
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    if (performance.now() >= deadline) return false
+    await nextFrames(driver, 1)
   }
 }

@@ -18,6 +18,14 @@ export interface ScrollPlan {
    */
   room?: number
   /**
+   * The chosen scroller hides its overflow, so only the page's own wheel
+   * handler scrolls it (a virtual list): a wheel that does not move the
+   * target means it has none.
+   */
+  wheelOnly: boolean
+  /** The chosen scroller's scroll offset when the plan was made. */
+  offset?: number
+  /**
    * Visible, clickable clip of the target: element rect ∩ ancestor scroller
    * rects ∩ pinned-bar clear band. Null when nothing usable is on-screen —
    * callers must NOT move toward the element in that case (that is the
@@ -64,6 +72,12 @@ export interface ScrollPlanArgs {
    * window around it can read, says `scrolling="no"` (FRAME_VIEW_JS).
    */
   still?: boolean
+  /**
+   * Whether a box that hides its overflow and cuts the target off is a
+   * scroller, for the page's own wheel handler. Default true; false once a
+   * wheel over it moved nothing, so it has none.
+   */
+  lists?: boolean
 }
 
 /**
@@ -80,7 +94,10 @@ export interface ScrollPlanArgs {
  *    scrollTop 0) yields delta 0 and we ESCALATE to the next ancestor up the
  *    chain, ending at the page. A position:fixed ancestor caps the chain:
  *    window scroll cannot move anything inside it, so such targets are only
- *    ever revealed by scrolling their own containers (via wheel over them);
+ *    ever revealed by scrolling their own containers (via wheel over them).
+ *    A box that hides its overflow and cuts the target off is a scroller too:
+ *    a person hovers the list and turns the wheel, which only the page's own
+ *    handler can scroll (`wheelOnly`);
  *  - the CLICK REGION: the target's on-screen clip (element ∩ scroller rects
  *    ∩ clear band), with occlusion judged across the region — not just the
  *    center point, which passed for targets straddling a footer edge.
@@ -192,6 +209,7 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
   // there — but the fixed element itself may be the scroller (sticky-bar
   // form layouts), so it's tested for scrollability before the cut.
   const chain: HTMLElement[] = []
+  const wheelOnly: Element[] = []
   let pageCanMoveTarget = true
   let cur = stepUp(el)
   let depth = 0
@@ -221,7 +239,16 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
       depth++
       continue
     }
-    if (scrollable) chain.push(cur as HTMLElement)
+    // Overflow hidden still has a scroll offset, which a site's wheel handler
+    // moves (`clip` has none). It only matters when it cuts the target off.
+    const cuts =
+      arg.lists !== false &&
+      !scrollable &&
+      st.overflowY === 'hidden' &&
+      cur.scrollHeight > cur.clientHeight + 1 &&
+      ((r) => elRect.top < r.top - 1 || elRect.bottom > r.bottom + 1)(rectOf(cur))
+    if (scrollable || cuts) chain.push(cur as HTMLElement)
+    if (cuts) wheelOnly.push(cur)
     if (st.position === 'fixed') {
       // Fixed pins to its OWN frame's viewport. Only a top-document fixed
       // ancestor defeats the page-step — the host page still moves a whole
@@ -400,6 +427,7 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
   let chosenDelta = 0
   let chosenIsPage = false
   let chosenRoom = 0
+  let chosenOffset = 0
   let hoverTop = clearTop
   let hoverBottom = clearBottom
   let hoverLeft = viewLeft + 5
@@ -455,6 +483,7 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
       chosenDelta = delta
       chosenIsPage = isPageStep
       chosenRoom = delta > 0 ? maxScroll - current : current
+      chosenOffset = current
       hoverTop = bTop
       hoverBottom = bBottom
       hoverLeft = bLeft
@@ -494,6 +523,8 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
         : w.scrollY > 1
     }
     const st = styleOf(n)
+    // A box that hides its overflow takes the wheel only through the page's
+    // handler, which the walk reaches as the chosen scroller.
     if (st.overflowY !== 'auto' && st.overflowY !== 'scroll') return false
     if (n.scrollHeight <= n.clientHeight + 1) return false
     return chosenDelta > 0
@@ -543,6 +574,8 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
     hoverY,
     isPage: chosenIsPage,
     room: chosenRoom,
+    offset: chosenOffset,
+    wheelOnly: chosen != null && wheelOnly.includes(chosen),
     region,
     box: { x: elRect.x, y: elRect.y, width: elRect.width, height: elRect.height },
     borders: [parseInt(elStyle.borderLeftWidth, 10), parseInt(elStyle.borderTopWidth, 10)],

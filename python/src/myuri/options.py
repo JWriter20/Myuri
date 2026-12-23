@@ -67,7 +67,9 @@ class ClickOptions(MoveOptions):
     """ms to hold the button down (each click of a multi-click). Default: drawn
     per click from recorded people (median ~97 ms). Set it for a long press."""
     wait_for_click: Optional[float] = None
-    """ms to wait after the click before the next action."""
+    """ms to wait after the click before the next action, a pause of the
+    caller's. Default: until the page has drawn what the click changed (two
+    animation frames), never a fixed time."""
 
 
 @dataclass
@@ -76,7 +78,8 @@ class DragOptions(MoveOptions):
 
     button: Optional[MouseButton] = None
     wait_for_release: Optional[float] = None
-    """ms to wait after releasing before the next action. Default 50."""
+    """ms to wait after releasing before the next action. Default: until the
+    page has drawn the drop (two animation frames)."""
 
 
 @dataclass
@@ -114,7 +117,7 @@ class ScrollOptions:
     timeout: Optional[float] = None
     """ms to wait for the element. Default 10000."""
     max_tries: Optional[int] = None
-    """Scroll passes before giving up. Default 3."""
+    """Scroll passes that bring the element no closer before giving up (a pass that does is not counted). Default 3."""
 
 
 @dataclass

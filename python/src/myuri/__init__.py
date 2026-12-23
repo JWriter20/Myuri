@@ -5,7 +5,21 @@ input and run JS in the page). The simulation core (trajectories, scroll model,
 Markov typing, seeded RNG) is pure and shared with the TypeScript package.
 """
 import importlib.metadata as _metadata
-from .actions import LANDING_MS, PARTS, RETRY_MS, SCROLL_PASSES, WHEEL_PROBE, WHEEL_SCALE_RANGE, Actions, Host, Missed, run_async, run_sync, validate_steps
+from .actions import (
+    AIM_GRID,
+    PARTS,
+    SCROLL_PASSES,
+    SCROLL_PASSES_MAX,
+    SETTLE_FRAMES,
+    WHEEL_PROBE,
+    WHEEL_SCALE_RANGE,
+    Actions,
+    Host,
+    Missed,
+    run_async,
+    run_sync,
+    validate_steps,
+)
 from .cursor import Cursor, create_cursor
 from .drivers import (
     CdpDriver,
@@ -29,11 +43,13 @@ from .options import (
 from .target_os import primary_modifier
 from .page_functions import (
     FRAME_VIEW_JS,
+    FRAMES_JS,
     HIT_TEST_JS,
     RESOLVE_SELECTOR_JS,
     SCROLL_EDGE,
     SCROLL_PAD,
     SCROLL_PLAN_JS,
+    SETTLE_JS,
     on_selector,
 )
 from .plan import (
@@ -65,10 +81,11 @@ __all__ = [
     "Actions",
     "Host",
     "Missed",
-    "LANDING_MS",
+    "AIM_GRID",
     "PARTS",
-    "RETRY_MS",
     "SCROLL_PASSES",
+    "SCROLL_PASSES_MAX",
+    "SETTLE_FRAMES",
     "WHEEL_PROBE",
     "WHEEL_SCALE_RANGE",
     "run_async",
@@ -114,6 +131,8 @@ __all__ = [
     "FRAME_VIEW_JS",
     "HIT_TEST_JS",
     "RESOLVE_SELECTOR_JS",
+    "SETTLE_JS",
+    "FRAMES_JS",
     "on_selector",
     "SCROLL_PAD",
     "SCROLL_EDGE",

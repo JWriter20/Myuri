@@ -351,3 +351,100 @@ export function onSelector<A, R>(fn: (el: Element, arg: A) => R): (arg: { select
   }
   return composed as (arg: { selector: string; arg: A }) => R | null
 }
+
+export interface SettleArgs {
+  /**
+   * The element's box (in the window that runs this) before the input that
+   * moves it, or null. Until the element leaves it, the scroll is taken as
+   * not begun, and the wait goes on for up to `begin` frames.
+   */
+  from: BoundingBox | null
+  /** Animation frames in a row the element and its scroll must stay the same. */
+  still: number
+  /** Frames a scroll is given to begin; after them an element that never left `from` is still. */
+  begin: number
+  /** ms: a safety stop for a page that never stops, or a tab that draws no frames. */
+  timeout: number
+}
+
+/**
+ * Wait until the element stops moving, as a person waits for a scroll to
+ * land before aiming: its box (through same-origin frames) and its own
+ * scroll offsets stay the same over `still` animation frames in a row.
+ * Resolves with its box in the window that runs this, or null when it has no
+ * size. A state wait, timed by the page's frames, not a fixed pause.
+ */
+export const SETTLE_JS = (el: Element, arg: SettleArgs): Promise<BoundingBox | null> => {
+  const view = (document.defaultView ?? window) as Window
+  const measure = (): { box: BoundingBox | null; key: string } => {
+    const r = el.getBoundingClientRect()
+    let x = r.x
+    let y = r.y
+    for (let win: Window | null = el.ownerDocument.defaultView; win && win !== view && win.frameElement; win = win.parent) {
+      const fe = win.frameElement as HTMLElement
+      const fr = fe.getBoundingClientRect()
+      x += fr.x + fe.clientLeft
+      y += fr.y + fe.clientTop
+    }
+    const box = r.width === 0 && r.height === 0 ? null : { x, y, width: r.width, height: r.height }
+    return { box, key: [x, y, r.width, r.height, el.scrollTop, el.scrollLeft].join(',') }
+  }
+  const from = arg.from
+  const left = (box: BoundingBox | null) =>
+    !from || !box || box.x !== from.x || box.y !== from.y || box.width !== from.width || box.height !== from.height
+  return new Promise((resolve) => {
+    let last = measure()
+    let moved = left(last.box)
+    let same = 0
+    let frames = 0
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
+      clearTimeout(stop)
+      resolve(last.box)
+    }
+    const stop = setTimeout(finish, arg.timeout)
+    const tick = () => {
+      if (done) return
+      frames++
+      const now = measure()
+      if (now.key === last.key) same++
+      else {
+        same = 0
+        last = now
+        moved = moved || left(now.box)
+      }
+      if (same >= arg.still && (moved || frames >= arg.begin)) finish()
+      else view.requestAnimationFrame(tick)
+    }
+    view.requestAnimationFrame(tick)
+  })
+}
+
+export interface FramesArgs {
+  /** Animation frames to wait. */
+  frames: number
+  /** ms: a safety stop for a tab that draws no frames. */
+  timeout: number
+}
+
+/**
+ * Wait for the page to draw `frames` animation frames, so what an input
+ * changed has been laid out and painted. Resolves with the frames drawn.
+ */
+export const FRAMES_JS = (arg: FramesArgs): Promise<number> => {
+  const view = (document.defaultView ?? window) as Window
+  return new Promise((resolve) => {
+    let drawn = 0
+    const stop = setTimeout(() => resolve(drawn), arg.timeout)
+    const tick = () => {
+      drawn++
+      if (drawn >= arg.frames) {
+        clearTimeout(stop)
+        resolve(drawn)
+      } else view.requestAnimationFrame(tick)
+    }
+    view.requestAnimationFrame(tick)
+  })
+}

@@ -4,9 +4,10 @@ import { type Driver, type MouseButton, type ResolvedDriver, defineDriver } from
 import { driverFromPage } from './drivers/index.js'
 import { resolveSettings, type MyuriSettings, type DeepPartial } from './settings.js'
 import { generateProfile } from './profile.js'
-import { boundingBoxOf, scrollOffsetOf, viewportOf, waitForElement } from './page.js'
-import { FOCUSED_FIELD_JS, onSelector } from './page-functions.js'
-import { Actions, type Host, type Step, wheelScaleFrom } from './actions.js'
+import { boundingBoxOf, nextFrames, scrollOffsetOf, untilStill, viewportOf, waitForElement } from './page.js'
+import { BOX_JS, FOCUSED_FIELD_JS, onSelector, SETTLE_JS, type SettleArgs } from './page-functions.js'
+import { Actions, type Host, SETTLE_FRAMES, type Step, wheelScaleFrom } from './actions.js'
+import type { BoundingBox as Box } from './math.js'
 import { getRandomBoxPoint, getBetterStartingPosition, isPointExcluded } from './geometry.js'
 import { dragCarrySpeed, dragEndMs, dragStartMs, preClickDwellMs } from './motion/click-model.js'
 import { primaryModifier, type Os } from './target-os.js'
@@ -70,7 +71,7 @@ class DriverHost implements Host<string> {
     return this.driver.insertText(text)
   }
   /** Called after {@link offset} has found the target, so the selector resolves. */
-  evaluate<A, R>(selector: string, fn: (el: any, arg: A) => R, arg: A) {
+  evaluate<A, R>(selector: string, fn: (el: any, arg: A) => R | Promise<R>, arg: A) {
     return this.driver.evaluate(onSelector(fn), { selector, arg }) as Promise<R>
   }
   async offset(selector: string): Promise<[number, number] | null> {
@@ -110,32 +111,22 @@ class CursorActions extends Actions<string> {
     const host = this.host as DriverHost
     const { steps, sent } = this.wheelPlan(dx, dy)
     const pre = await scrollOffsetOf(host.driver)
+    const page = await host.evaluate<null, Box | null>('html', BOX_JS, null)
     await this.play(steps)
     await host.landed()
     this.wheelSent = sent
-    const moved = (await this.settle(pre)) - pre
+    // The page's scroll once it stops moving (a container scroll leaves it still), by its frames.
+    await host.evaluate<SettleArgs, Box | null>('html', SETTLE_JS, { ...SETTLE_FRAMES, from: page })
+    const moved = (await scrollOffsetOf(host.driver)) - pre
     // Clamped: a first scroll cut short by the end of the page would inflate every later one.
     if (this.wheelScale == null) this.wheelScale = wheelScaleFrom(sent, moved)
   }
-
-  /** The page's scroll offset once it stops moving (a container scroll leaves it still). */
-  private async settle(previous: number): Promise<number> {
-    const driver = (this.host as DriverHost).driver
-    let last = previous
-    let stable = 0
-    const deadline = Date.now() + 600
-    for (;;) {
-      await delay(40)
-      const cur = await scrollOffsetOf(driver)
-      if (cur === last) stable++
-      else {
-        stable = 0
-        last = cur
-      }
-      if (stable >= 3 || Date.now() >= deadline) return cur
-    }
-  }
 }
+/** Animation frames waited after a press or paste for the page to draw what it changed. */
+export const AFTER_INPUT_FRAMES = 2
+/** Flicks of the wheel at most to bring a field's text back to its top before a triple-click. */
+const FIELD_FLICKS = 6
+
 /** Options accepted when constructing a Cursor. */
 export interface CursorOptions {
   /** PRNG seed. Same seed -> identical motion, scrolls, and typing rhythm. */
@@ -410,7 +401,7 @@ export class Cursor {
    * it (Playwright does).
    */
   async drag(from: string | Vector, to: string | Vector, options?: DragOptions): Promise<void> {
-    const opts: DragOptions = { button: 'left', waitForRelease: 50, ...this.defaults.move, ...options }
+    const opts: DragOptions = { button: 'left', ...this.defaults.move, ...options }
     const button = opts.button ?? 'left'
     const wasRandom = this.startAction()
     try {
@@ -437,7 +428,7 @@ export class Cursor {
       } finally {
         if (!released) await this.driver.mouseUp(button).catch(() => {})
       }
-      await delay(opts.waitForRelease ?? 50)
+      await this.afterInput(opts.waitForRelease)
     } finally {
       await this.endAction(wasRandom, { moveDelay: 0, randomizeMoveDelay: false })
     }
@@ -447,7 +438,6 @@ export class Cursor {
   async click(selector?: string, options?: ClickOptions): Promise<void> {
     const opts: ClickOptions = {
       button: 'left',
-      waitForClick: 50,
       moveDelay: 0,
       randomizeMoveDelay: true,
       ...this.defaults.move,
@@ -459,10 +449,20 @@ export class Cursor {
       const clickCount = Math.max(1, Math.min(3, Math.round(opts.clickCount ?? 1)))
       if (selector != null) await this.reach(selector, { ...opts, clickCount }, true)
       else await this.tuned({ holdMs: opts.holdMs }, () => this.actions.press(opts.button, clickCount))
-      await delay(Math.max(opts.waitForClick ?? 0, 15))
+      await this.afterInput(opts.waitForClick)
     } finally {
       await this.endAction(wasRandom, opts)
     }
+  }
+
+  /**
+   * After a press or a paste: the caller's own pause when it gives one, else
+   * until the page has drawn what the input changed (`AFTER_INPUT_FRAMES`
+   * animation frames), never a fixed time of myuri's.
+   */
+  private async afterInput(ms?: number): Promise<void> {
+    if (ms !== undefined) await delay(ms)
+    else await nextFrames(this.driver, AFTER_INPUT_FRAMES)
   }
 
   // ---- typing -------------------------------------------------------------
@@ -495,9 +495,10 @@ export class Cursor {
         // the field back to its top if needed, then triple-click there. One
         // line in a textarea or editor needs it too unless the cursor is
         // already on the text (see firstLineSpan).
-        for (let i = 0; i < 30 && field.scrollTop > 0; i++) {
-          await this.driver.wheel(0, -Math.min(field.scrollTop, 80 + this.rng() * 80))
-          await delay(30 + this.rng() * 40)
+        // The cursor is over the field, so the wheel scrolls it; each flick is waited for to land.
+        for (let i = 0; i < FIELD_FLICKS && field.scrollTop > 0; i++) {
+          await this.actions.wheel(0, -field.scrollTop)
+          await untilStill(this.driver, async () => (await this.driver.evaluate(FOCUSED_FIELD_JS, null))?.scrollTop ?? 0)
           field = (await this.driver.evaluate(FOCUSED_FIELD_JS, null)) ?? field
         }
         const { x, y } = field.firstLine
@@ -529,7 +530,7 @@ export class Cursor {
     const opts: TypeOptions = { ...this.defaults.type, ...options }
     const wasRandom = this.startAction()
     try {
-      if (selector != null) await this.click(selector, { waitForClick: 30, timeout: opts.timeout, maxTries: opts.maxTries })
+      if (selector != null) await this.click(selector, { timeout: opts.timeout, maxTries: opts.maxTries })
       if (opts.clearExisting) await this.clearFocusedField(selector != null)
       await this.typer.type(text)
     } finally {
@@ -541,9 +542,9 @@ export class Cursor {
   async paste(value: string, selector?: string): Promise<void> {
     const wasRandom = this.startAction()
     try {
-      if (selector != null) await this.click(selector, { waitForClick: 30 })
+      if (selector != null) await this.click(selector)
       await this.driver.insertText(value)
-      await delay(this.rng() * 25 + 25)
+      await this.afterInput()
     } finally {
       await this.endAction(wasRandom, { moveDelay: 0, randomizeMoveDelay: false })
     }

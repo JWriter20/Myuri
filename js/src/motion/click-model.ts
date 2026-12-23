@@ -54,6 +54,10 @@ const MULTI_GAP_MU = 4.353
 const MULTI_GAP_SD = 0.113
 const MULTI_GAP_MIN_MS = 30
 const MULTI_GAP_MAX_MS = 250
+const RETRY_MU = 5.521 // ln 250
+const RETRY_SD = 0.3
+const RETRY_MIN_MS = 120
+const RETRY_MAX_MS = 900
 
 function lognormal(rng: Rng, mu: number, sd: number, lo: number, hi: number): number {
   return Math.round(Math.max(lo, Math.min(hi, Math.exp(gaussian(rng, mu, sd)))))
@@ -74,6 +78,16 @@ export function preClickDwellMs(rng: Rng): number {
 /** Milliseconds from releasing one click of a double/triple click to pressing the next. */
 export function multiClickGapMs(rng: Rng): number {
   return lognormal(rng, MULTI_GAP_MU, MULTI_GAP_SD, MULTI_GAP_MIN_MS, MULTI_GAP_MAX_MS)
+}
+
+/**
+ * Milliseconds a person takes to look again after a click that could not
+ * land (the target covered, moving or not yet shown) before aiming anew. Not
+ * fitted from the recordings, which have no missed clicks: a lognormal around
+ * a visual choice reaction (median 250 ms, p10 170, p90 368).
+ */
+export function retryPauseMs(rng: Rng): number {
+  return lognormal(rng, RETRY_MU, RETRY_SD, RETRY_MIN_MS, RETRY_MAX_MS)
 }
 
 /** Milliseconds from pressing to the first move of a drag. */

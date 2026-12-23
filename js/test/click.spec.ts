@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { clickHoldMs, dragCarrySpeed, dragEndMs, dragStartMs, multiClickGapMs, preClickDwellMs } from '../src/motion/click-model.js'
+import { clickHoldMs, dragCarrySpeed, dragEndMs, dragStartMs, multiClickGapMs, preClickDwellMs, retryPauseMs } from '../src/motion/click-model.js'
 import { makeRng } from '../src/rng.js'
 
 const pct = (xs: number[], p: number): number => [...xs].sort((a, b) => a - b)[Math.floor((xs.length * p) / 100)]
@@ -33,5 +33,7 @@ describe('click timing model', () => {
     expect(Array.from({ length: 5 }, () => dragStartMs(r2))).toEqual([11, 15, 21, 4, 14])
     expect(Array.from({ length: 5 }, () => dragEndMs(r2))).toEqual([99, 6, 64, 13, 3])
     expect(Array.from({ length: 2 }, () => +dragCarrySpeed(r2).toFixed(6))).toEqual([0.89843, 0.598639])
+    const r3 = makeRng(7)
+    expect(Array.from({ length: 5 }, () => retryPauseMs(r3))).toEqual([572, 245, 188, 256, 240])
   })
 })

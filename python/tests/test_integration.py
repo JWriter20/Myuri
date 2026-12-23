@@ -12,10 +12,10 @@ import pytest
 from myuri import ClickOptions, Cursor, ScrollOptions, TypeOptions
 from myuri.motion.scroll_model import scroll_model
 from myuri.drivers.base import Driver
-from myuri.page_functions import BOX_JS, FOCUSED_FIELD_JS, HIT_TEST_JS, SCROLL_PLAN_JS, on_selector
+from myuri.page_functions import BOX_JS, FOCUSED_FIELD_JS, FRAMES_JS, HIT_TEST_JS, SCROLL_PLAN_JS, SETTLE_JS, on_selector
 
 RECT = {"x": 100, "y": 100, "width": 200, "height": 50}
-PLAN_JS, HIT_JS, ELEMENT_BOX_JS = (on_selector(fn) for fn in (SCROLL_PLAN_JS, HIT_TEST_JS, BOX_JS))
+PLAN_JS, HIT_JS, ELEMENT_BOX_JS, ELEMENT_SETTLE_JS = (on_selector(fn) for fn in (SCROLL_PLAN_JS, HIT_TEST_JS, BOX_JS, SETTLE_JS))
 PRESENT_JS = on_selector("() => true")
 
 
@@ -63,8 +63,11 @@ class FakeDriver(Driver):
             x, y = arg["arg"]["x"], arg["arg"]["y"]
             inside = RECT["x"] <= x <= RECT["x"] + RECT["width"] and RECT["y"] <= y <= RECT["y"] + RECT["height"]
             return None if inside else "<div> intercepts pointer events"
-        if js in (ELEMENT_BOX_JS, PRESENT_JS):
+        if js in (ELEMENT_BOX_JS, PRESENT_JS, ELEMENT_SETTLE_JS):
             return dict(RECT)
+        if js == FRAMES_JS:  # a page drawing at 60 Hz
+            await asyncio.sleep(arg["frames"] / 60)
+            return arg["frames"]
         if "innerWidth" in js:
             return {"width": 1280, "height": 720}
         if "scrollY" in js:
@@ -78,6 +81,7 @@ class FakeDriver(Driver):
             "hoverX": arg["fromX"],
             "hoverY": arg["fromY"],
             "isPage": True,
+            "wheelOnly": False,
             "region": dict(RECT),
             "box": dict(RECT),
             "borders": [0, 0],

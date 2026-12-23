@@ -258,11 +258,14 @@ describe.skipIf(!hasChromium)('a host of locators in frames (live browser)', () 
     ['a filter', 'filter:opacity(1)'],
     ['paint containment', 'contain:paint'],
   ] as const) {
-    it(`misses a button in a fixed frame that a box with ${how} cuts off, and sends no input`, async () => {
+    it(`misses a button in a fixed frame that a box with ${how} cuts off, after one try of the wheel over the box`, async () => {
       const got = await nestedPresses(nested({ top: 105, held: 'position:fixed;left:0;top:0', wrap: `height:100px;overflow:hidden;${holds}` }))
       expect(got.error).toBeInstanceOf(Missed)
       expect(got.error.message).toBe(CUT_OFF)
-      expect(got).toMatchObject({ page: [], f: [], g: [], scrolled: 0, pageScrolled: 0 })
+      // A box that hides its overflow may scroll by the page's own wheel handler, so a person turns the wheel over it
+      // once. It has none: the wheel goes on to the page, and nothing is pressed.
+      expect(got).toMatchObject({ page: [], f: [], g: [], scrolled: 0 })
+      expect(got.pageScrolled).toBeGreaterThan(0)
     })
   }
 
@@ -279,7 +282,7 @@ describe.skipIf(!hasChromium)('a host of locators in frames (live browser)', () 
     expect(got).toMatchObject({ error: null, page: [], f: [], g: ['target'] })
   })
 
-  it('misses a button in the page that a box hiding its overflow cuts off, and scrolls nothing', async () => {
+  it('misses a button in the page that a box hiding its overflow cuts off, after one try of the wheel over the box', async () => {
     const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
     try {
       await page.setContent(`<!doctype html><html><body style="margin:0;height:3000px">${RECORD}
@@ -289,7 +292,10 @@ describe.skipIf(!hasChromium)('a host of locators in frames (live browser)', () 
       const actions = new Actions(new LocatorHost(page), makeRng(7), { os: 'windows' })
       const error = await actions.click(page.locator('#target'), { attempts: 1 }).catch((e) => e)
       expect(error).toBeInstanceOf(Missed)
-      expect(await page.evaluate(() => [(window as any).presses, document.querySelector('#box')!.scrollTop, scrollY])).toEqual([[], 0, 0])
+      // The box has no wheel handler: the one try of the wheel over it goes on to the page, and nothing is pressed.
+      const [presses, boxScrolled, pageScrolled] = await page.evaluate(() => [(window as any).presses, document.querySelector('#box')!.scrollTop, scrollY])
+      expect([presses, boxScrolled]).toEqual([[], 0])
+      expect(pageScrolled).toBeGreaterThan(0)
     } finally {
       await page.close()
     }

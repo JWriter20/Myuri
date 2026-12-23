@@ -17,7 +17,10 @@
  * - `point(box, attempt)`: the `{ x, y }` in a box to press.
  * - `reaches(target, x, y, pressing)`: why a press at (x, y) would miss
  *   `target`, or null.
- * - `intoView(target)`: scroll `target` into view.
+ * - `intoView(target)`: scroll `target` into view: the wheel over the
+ *   scroller that can move it (a nested list, one that hides its overflow
+ *   and scrolls by the page's handler, a frame or the page), pass after pass
+ *   while it comes closer.
  * - `wheel(dx, dy)`: turn the wheel.
  * - `type(text)` and `key(key)`: type text, or press a key or chord.
  *
@@ -28,7 +31,8 @@
 
 import { getRandomBoxPoint, shouldOvershoot } from './geometry.js'
 import type { BoundingBox, Vector } from './math.js'
-import { FRAME_VIEW_JS, type FrameView, HIT_TEST_JS, type HitTestArgs } from './page-functions.js'
+import { retryPauseMs } from './motion/click-model.js'
+import { FRAME_VIEW_JS, type FrameView, HIT_TEST_JS, type HitTestArgs, SETTLE_JS, type SettleArgs } from './page-functions.js'
 import { CLICK_RUN_MS, type KeyStep, moveWith, planClick, planPoint, planPress, planType, wheelSteps, wheelStyleFor, type WheelSpec, type WheelStep } from './plan.js'
 import type { Rng } from './rng.js'
 import { SCROLL_EDGE, SCROLL_PAD, SCROLL_PLAN_JS, type ScrollPlan, type ScrollPlanArgs } from './scroll-plan.js'
@@ -58,8 +62,8 @@ export interface Host<T = unknown> {
   keyDown(key: string): Awaitable<unknown>
   keyUp(key: string): Awaitable<unknown>
   insertText(text: string): Awaitable<unknown>
-  /** Run the page function `(el, arg) => ...` on the target's element, in its own window. */
-  evaluate<A, R>(target: T, fn: (el: any, arg: A) => R, arg: A): Awaitable<R>
+  /** Run the page function `(el, arg) => ...` on the target's element, in its own window, awaiting a promise it returns. */
+  evaluate<A, R>(target: T, fn: (el: any, arg: A) => R | Promise<R>, arg: A): Awaitable<R>
   /** `[dx, dy]` from the target's window to the page, or null when the target has no element. */
   offset(target: T): Awaitable<[number, number] | null>
   /**
@@ -99,14 +103,27 @@ export interface Parts<T = unknown> {
 
 export const PARTS = ['move', 'press', 'point', 'reaches', 'intoView', 'wheel', 'type', 'key'] as const
 
-/** The waits between attempts at a click, as Playwright waits between attempts at an action. */
-export const RETRY_MS = [0, 20, 100, 100, 500]
-
-/** Scroll plans played before an element is taken as in view (one that moves as it scrolls needs more than one). */
+/**
+ * Scroll plans played without bringing the element closer before it is taken
+ * as in view as far as it goes (one that moves as it scrolls needs more than
+ * one). A pass that brings it closer than any before is not counted: a person
+ * keeps scrolling while the target comes.
+ */
 export const SCROLL_PASSES = 3
+/** Scroll plans played at most for one scroll into view, a safety stop for a page that keeps moving the target. */
+export const SCROLL_PASSES_MAX = 12
 
-/** How often a wheel's scroll is checked for having landed, and how long it may take. */
-export const LANDING_MS = [50, 1000] as const
+/**
+ * How a scroll is waited for to land: the element and its scroll stay the
+ * same over `still` animation frames in a row; a scroll that has not moved
+ * it is given `begin` frames to start; `timeout` ms is only a safety stop
+ * (see `SETTLE_JS`). Frames, not a fixed pause, so a busy page is waited for
+ * as long as it takes to draw.
+ */
+export const SETTLE_FRAMES = { still: 3, begin: 12, timeout: 1500 } as const
+
+/** Cells a side of the grid the target's visible part is looked at in, for the part it is on top at. */
+export const AIM_GRID = 3
 
 /**
  * Until the wheel is calibrated, a scroll into view of more than `minPx` page
@@ -348,10 +365,17 @@ export class Actions<T = unknown> {
 
   /** Press where the cursor is, `clickCount` times, holding `modifiers`. */
   async press(button: Button = 'left', clickCount = 1, modifiers: string[] = []): Promise<void> {
-    for (const key of modifiers) await this.host.keyDown(key)
-    await this.part('press', [button, clickCount])
-    this.releasedAt = this.host.now()
-    for (const key of [...modifiers].reverse()) await this.host.keyUp(key)
+    const held: string[] = []
+    try {
+      for (const key of modifiers) {
+        await this.host.keyDown(key)
+        held.push(key)
+      }
+      await this.part('press', [button, clickCount])
+      this.releasedAt = this.host.now()
+    } finally {
+      for (const key of held.reverse()) await this.host.keyUp(key)
+    }
   }
 
   /** Move to (x, y) and press there. */
@@ -377,6 +401,7 @@ export class Actions<T = unknown> {
 
   /** Scroll `target` into view with the wheel. */
   intoView(target: T): Promise<void> {
+    this.listsStill = false
     return this.part('intoView', [target])
   }
 
@@ -424,6 +449,7 @@ export class Actions<T = unknown> {
       page: { x: -x, y: -y, width, height },
       ...(of && { clip: shifted(of.clip, -x, -y), still: !of.scrolls }),
       ...(part && { part: shifted(part, -x, -y) }),
+      ...(this.listsStill && { lists: false }),
     })
     const own = await this.host.evaluate<ScrollPlanArgs, ScrollPlan | null>(target, SCROLL_PLAN_JS, args(dx, dy, around.at(-1)))
     if (!own) return null
@@ -450,7 +476,7 @@ export class Actions<T = unknown> {
       if (narrow) continue
       const outer = await this.host.evaluate<ScrollPlanArgs, ScrollPlan | null>(frame, SCROLL_PLAN_JS, args(x, y, around[i - 1], part))
       if (outer && !outer.inView && Math.abs(outer.deltaY) >= 1)
-        return { ...plan, deltaY: outer.deltaY, hoverX: outer.hoverX + x, hoverY: outer.hoverY + y, isPage: outer.isPage, room: outer.room }
+        return { ...plan, deltaY: outer.deltaY, hoverX: outer.hoverX + x, hoverY: outer.hoverY + y, isPage: outer.isPage, room: outer.room, wheelOnly: outer.wheelOnly, offset: outer.offset }
     }
     // Cut off: a frame's window leaves no part of the target to press, or what
     // is around a frame clips it where the page itself would show it.
@@ -459,16 +485,22 @@ export class Actions<T = unknown> {
   }
 
   /**
-   * Scroll `target` into view, move onto it and press. Without `position`,
-   * the point is chosen in the element's visible part. Unless `force`, the
-   * press must reach the element. A miss is tried again, until `attempts`
-   * tries or `timeout` ms, then throws {@link Missed}. With `press: false` the
-   * cursor stops on the element.
+   * Scroll `target` into view, move onto it and press, as a person does.
+   * Without `position`, the point is chosen in the element's visible part,
+   * where the element is on top (not under a caption or bar drawn over part
+   * of it). Unless `force`, the press must reach the element: it is checked
+   * once the cursor is there, and again just before the button goes down,
+   * since a scroll still landing or a page moving the target can carry it
+   * off the pointer meanwhile. A miss is tried again once the target has
+   * settled and the person has looked again (`retryPauseMs`), measuring and
+   * aiming anew, until `attempts` tries or `timeout` ms, then throws
+   * {@link Missed}. With `press: false` the cursor stops on the element.
    */
   async click(target: T, options: ClickOptions = {}): Promise<void> {
     const { button = 'left', clickCount = 1, modifiers = [], position, force = false, press = true, timeout, attempts } = options
     const host = this.host
     const deadline = timeout ? host.now() + timeout : Infinity
+    this.listsStill = false
     for (let attempt = 0; ; attempt++) {
       try {
         await this.part('intoView', [target])
@@ -479,20 +511,77 @@ export class Actions<T = unknown> {
           const [left, top] = plan.borders
           p = { x: plan.box.x + left + position.x, y: plan.box.y + top + position.y }
         } else if (!plan.region) throw new Missed(plan.cutOff ? CUT_OFF : 'element is outside of the viewport or covered')
-        else p = await this.part<Vector>('point', [plan.region, attempt])
+        else {
+          p = await this.part<Vector>('point', [plan.region, attempt])
+          if (!force) p = await this.aim(target, plan.region, p, attempt, press)
+        }
         await this.part('move', [p.x, p.y])
         if (!force) {
           const at = this.placed && this.cursor ? this.cursor : p
           const reason = await this.part<string | null>('reaches', [target, at.x, at.y, press])
           if (reason) throw new Missed(reason)
         }
-        if (press) await this.press(button, clickCount, modifiers)
+        if (press) {
+          // Checked again at the press, where the cursor is then.
+          this.atPress = force
+            ? null
+            : () => {
+                const at = this.placed && this.cursor ? this.cursor : p
+                return this.part<string | null>('reaches', [target, at.x, at.y, true])
+              }
+          try {
+            await this.press(button, clickCount, modifiers)
+          } finally {
+            this.atPress = null
+          }
+        }
         return
       } catch (e) {
         if (!(e instanceof Missed) || (attempts !== undefined && attempt + 1 >= attempts) || host.now() >= deadline) throw e
-        await this.wait(RETRY_MS[Math.min(attempt, RETRY_MS.length - 1)])
+        // Wait for the target to stop moving, then look again before aiming anew.
+        await this.landed(target, null)
+        await this.wait(retryPauseMs(this.rng))
       }
     }
+  }
+
+  /** A wheel over a list that hides its overflow moved nothing during this click: such lists are not scrollers. */
+  protected listsStill = false
+
+  /** A check run just before the button goes down; a reason is a miss. Set by {@link click} for its press. */
+  protected atPress: (() => Promise<string | null>) | null = null
+
+  /**
+   * The point to move to: `p`, or, when the target is not on top at `p` (a
+   * caption or bar is drawn over that part of it), one in the part a person
+   * can see: the region is looked at in an {@link AIM_GRID}-by-AIM_GRID grid,
+   * and the point is chosen in the clear cell nearest `p`. When no cell is
+   * clear, `p`: the check once the cursor is there decides.
+   */
+  private async aim(target: T, region: BoundingBox, p: Vector, attempt: number, press: boolean): Promise<Vector> {
+    const reaches = (q: Vector) => this.part<string | null>('reaches', [target, q.x, q.y, press])
+    const first = await reaches(p)
+    // A disabled target is not on top anywhere else either.
+    if (!first || first === 'element is not enabled') return p
+    const w = region.width / AIM_GRID
+    const h = region.height / AIM_GRID
+    let best: BoundingBox | null = null
+    let bestDistance = Infinity
+    for (let i = 0; i < AIM_GRID; i++) {
+      for (let j = 0; j < AIM_GRID; j++) {
+        const cell = { x: region.x + i * w, y: region.y + j * h, width: w, height: h }
+        const c = { x: cell.x + w / 2, y: cell.y + h / 2 }
+        const distance = Math.hypot(c.x - p.x, c.y - p.y)
+        if (distance < bestDistance && !(await reaches(c))) {
+          best = cell
+          bestDistance = distance
+        }
+      }
+    }
+    if (!best) return p
+    const q = await this.part<Vector>('point', [best, attempt + 1])
+    // The cell's middle is clear; a point near its edge may not be.
+    return (await reaches(q)) ? { x: best.x + w / 2, y: best.y + h / 2 } : q
   }
 
   // ---- default parts ----------------------------------------------------------
@@ -532,6 +621,9 @@ export class Actions<T = unknown> {
     const since = resting ? now - this.releasedAt : undefined
     const planned = planClick(this.rng, { os: this.os, clickCount, sinceReleaseMs: since })
     await this.wait(resting ? planned.dwellMs : this.movedAt + planned.dwellMs - now)
+    // The target may have moved off the pointer while the hand rested.
+    const reason = this.atPress ? await this.atPress() : null
+    if (reason) throw new Missed(reason)
     // A press continuing a run is the run's next click.
     const first = since !== undefined && since < CLICK_RUN_MS ? 2 : 1
     const presses = planned.presses
@@ -565,16 +657,31 @@ export class Actions<T = unknown> {
 
   protected async defaultIntoView(target: T): Promise<void> {
     let probed = false
-    for (let i = 0; i < this.scrollPasses; ) {
+    let closest = Infinity
+    for (let idle = 0, passes = 0; passes < SCROLL_PASSES_MAX; passes++) {
       const plan = await this.measure(target)
       if (!plan || plan.inView || Math.abs(plan.deltaY) < 1) return
+      // A pass that brought the target closer than ever is progress, and the probe is a person's first flick:
+      // neither counts against the passes; the passes that did not bring it closer do.
+      const distance = Math.abs(plan.deltaY)
+      if (distance >= closest && ++idle >= this.scrollPasses) return
+      closest = Math.min(closest, distance)
       // Over the scroller the plan chose, so the wheel scrolls it.
       await this.part('move', [plan.hoverX, plan.hoverY])
       const probe: boolean = !probed && this.wheelScale == null && Math.abs(plan.deltaY) > WHEEL_PROBE.minPx
       probed ||= probe
       this.wheelSent = NaN
       await this.part('wheel', [0, probe ? plan.deltaY * WHEEL_PROBE.share : plan.deltaY])
-      await this.landed(target)
+      await this.landed(target, plan.box)
+      if (plan.wheelOnly) {
+        // A list that hides its overflow and did not scroll has no wheel handler: nothing scrolls it, and it is
+        // not tried again for this click.
+        const after = await this.measure(target)
+        if (after?.wheelOnly && after.offset === plan.offset) {
+          this.listsStill = true
+          return
+        }
+      }
       // The target moves up the page as the page scrolls down. A scroller
       // that ran out (no move left in the plan) may have cut the scroll short.
       // Read after every scroll, not only the first: a browser that stalls
@@ -584,31 +691,39 @@ export class Actions<T = unknown> {
       // A scroll that ran into its scroller's limit moved what room there was,
       // whatever the wheel asked for: the scale is at most what it reads, so
       // it may lower the scale (one read at a stall swings the scroller from
-      // limit to limit) and never raises or sets it.
-      const after = await this.measure(target)
-      const moved = after ? plan.box.y - after.box.y : 0
-      const read = after && Math.abs(after.deltaY) >= 1 ? wheelScaleFrom(this.wheelSent, moved) : null
-      const atLimit = plan.room != null && Math.abs(moved) >= plan.room - 1
-      if (read != null && (!atLimit || (this.wheelScale != null && read < this.wheelScale))) this.wheelScale = read
-      // The probe is a person's first flick, not one of the passes.
-      if (!probe) i++
+      // limit to limit) and never raises or sets it. A page's own wheel
+      // handler (a list that hides its overflow) scrolls by its own measure,
+      // which says nothing of the wheel.
+      if (!plan.wheelOnly) {
+        const after = await this.measure(target)
+        const moved = after ? plan.box.y - after.box.y : 0
+        const read = after && Math.abs(after.deltaY) >= 1 ? wheelScaleFrom(this.wheelSent, moved) : null
+        const atLimit = plan.room != null && Math.abs(moved) >= plan.room - 1
+        if (read != null && (!atLimit || (this.wheelScale != null && read < this.wheelScale))) this.wheelScale = read
+      }
+      // The rest of a probe's scroll is still to come, so the next pass is measured afresh.
+      if (probe) closest = Infinity
     }
   }
 
   /**
    * Wait until the element stops moving, as a person waits for a scroll to
-   * land before aiming; a page that never stops is given `LANDING_MS`.
+   * land before aiming (`SETTLE_FRAMES`). `from` is its box, in page px,
+   * before the input that moves it; the frames around it are waited for too.
+   * Resolves with its box in page px, or null when it is gone.
    */
-  private async landed(target: T): Promise<void> {
-    const [every, limit] = LANDING_MS
-    const deadline = this.host.now() + limit
-    let last = await this.measure(target)
-    while (this.host.now() < deadline) {
-      await this.wait(every)
-      const plan = await this.measure(target)
-      if (JSON.stringify(plan?.box) === JSON.stringify(last?.box)) return
-      last = plan
-    }
+  protected async landed(target: T, from: BoundingBox | null): Promise<BoundingBox | null> {
+    const offset = await this.host.offset(target)
+    if (!offset) return null
+    const [dx, dy] = offset
+    const box = await this.host.evaluate<SettleArgs, BoundingBox | null>(target, SETTLE_JS, {
+      ...SETTLE_FRAMES,
+      from: from && { ...from, x: from.x - dx, y: from.y - dy },
+    })
+    // A page function sees only its own window: a window around it that scrolls moves the frame it is in.
+    for (const frame of (await this.host.frames?.(target)) ?? [])
+      await this.host.evaluate<SettleArgs, BoundingBox | null>(frame, SETTLE_JS, { ...SETTLE_FRAMES, from: null })
+    return box && { ...box, x: box.x + dx, y: box.y + dy }
   }
 
   /** How the wheel turns for the scroll under way. */

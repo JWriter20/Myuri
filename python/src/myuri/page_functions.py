@@ -21,6 +21,11 @@ out of date. Coordinates are in the viewport of the window that runs them.
 - ``BOX_JS``: ``(el) ->`` its border box in that window's viewport, or None
   when it has no size.
 - ``FOCUSED_FIELD_JS``: ``() ->`` the focused text field's state, or None.
+- ``SETTLE_JS``: ``(el, {from, still, begin, timeout}) ->`` a promise of the
+  element's box once it and its scroll stay the same over ``still`` animation
+  frames in a row (see ``SETTLE_FRAMES`` in ``actions.py``).
+- ``FRAMES_JS``: ``({frames, timeout}) ->`` a promise resolved once the page
+  has drawn ``frames`` animation frames.
 """
 from __future__ import annotations
 
@@ -37,6 +42,8 @@ SCROLL_PLAN_JS: str = _SOURCE["SCROLL_PLAN_JS"]
 BOX_JS: str = _SOURCE["BOX_JS"]
 FRAME_VIEW_JS: str = _SOURCE["FRAME_VIEW_JS"]
 FOCUSED_FIELD_JS: str = _SOURCE["FOCUSED_FIELD_JS"]
+SETTLE_JS: str = _SOURCE["SETTLE_JS"]
+FRAMES_JS: str = _SOURCE["FRAMES_JS"]
 
 SCROLL_PAD = max(20, VIEWPORT_PADDING + 5)
 """Top and bottom margin (px) of the band the target is scrolled into."""
