@@ -1,4 +1,5 @@
 import { type Driver, type MouseButton, type PageFunction, type PressOptions } from './types.js'
+import { defaultClickHoldMs } from '../motion/click-model.js'
 
 /**
  * Structural shape of a Chromium-backed Playwright page that can open a CDP
@@ -25,8 +26,6 @@ export interface CdpSession {
   detach(): Promise<void>
 }
 
-/** Hold when the caller gives none; the cursor passes one drawn per click. */
-const CLICK_HOLD_MS = 95
 
 /** Chromium-only driver dispatching mouse input over CDP. */
 export function cdpDriver(page: CdpCapablePage): Driver {
@@ -65,7 +64,7 @@ export function cdpDriver(page: CdpCapablePage): Driver {
         held ? { type: 'mouseMoved', x, y, button: held, buttons: BUTTON_BITS[held] } : { type: 'mouseMoved', x, y },
       )
     },
-    async click(button: MouseButton = 'left', clickCount = 1, holdMs = CLICK_HOLD_MS) {
+    async click(button: MouseButton = 'left', clickCount = 1, holdMs = defaultClickHoldMs(clickCount)) {
       const c = await client()
       await c.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, clickCount })
       if (holdMs > 0) await new Promise((r) => setTimeout(r, holdMs))

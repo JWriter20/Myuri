@@ -1,4 +1,5 @@
 import { type Driver, type MouseButton, type PageFunction, type PressOptions } from './types.js'
+import { defaultClickHoldMs } from '../motion/click-model.js'
 
 /**
  * Minimal structural shape of a Playwright `Page`. Declared locally so myuri has
@@ -23,8 +24,6 @@ export interface PlaywrightLikePage {
   isClosed(): boolean
 }
 
-/** Hold when the caller gives none; the cursor passes one drawn per click. */
-const CLICK_HOLD_MS = 95
 
 /**
  * Default driver: wraps a Playwright-compatible page. Mouse position is tracked
@@ -35,7 +34,7 @@ export function playwrightDriver(page: PlaywrightLikePage): Driver {
     async move(x, y) {
       await page.mouse.move(x, y)
     },
-    async click(button: MouseButton = 'left', clickCount = 1, holdMs = CLICK_HOLD_MS) {
+    async click(button: MouseButton = 'left', clickCount = 1, holdMs = defaultClickHoldMs(clickCount)) {
       await page.mouse.down({ button, clickCount })
       if (holdMs > 0) await new Promise((r) => setTimeout(r, holdMs))
       await page.mouse.up({ button, clickCount })

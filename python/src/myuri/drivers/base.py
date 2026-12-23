@@ -56,7 +56,7 @@ class Driver(ABC):
         click's place in a multi-click (2 and 3 continue a double/triple click,
         which browsers use to select a word/line). ``hold_ms`` is how long to
         hold the button; the cursor draws one per click from recorded people.
-        A driver that ignores it holds for its own fixed time."""
+        Without one, a driver draws its own (``default_click_hold_ms``)."""
 
     @abstractmethod
     async def down(self, key: str) -> None: ...

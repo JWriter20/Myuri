@@ -37,8 +37,8 @@ export interface Driver {
    * click's place in a multi-click (2 and 3 continue a double/triple click,
    * which browsers use to select a word/line). Defaults to 1. `holdMs` is
    * how long to hold the button between down and up; the cursor draws one per
-   * click from recorded people (see `motion/click-model.ts`). A driver that
-   * ignores it holds for its own fixed time.
+   * click from recorded people (see `motion/click-model.ts`). Without one,
+   * the prebuilt drivers draw their own (`defaultClickHoldMs`).
    */
   click(button?: MouseButton, clickCount?: number, holdMs?: number): Promise<void>
   /** Press a modifier/key down (no release). */

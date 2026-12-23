@@ -9,10 +9,9 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Optional
 
+from ..motion.click_model import default_click_hold_ms
 from .base import Driver
 
-# Hold when the caller gives none; the cursor passes one drawn per click.
-_CLICK_HOLD_S = 0.095
 
 
 class PlaywrightDriver(Driver):
@@ -23,7 +22,7 @@ class PlaywrightDriver(Driver):
         await self._page.mouse.move(x, y)
 
     async def click(self, button: str = "left", click_count: int = 1, hold_ms: Optional[float] = None) -> None:
-        hold_s = _CLICK_HOLD_S if hold_ms is None else hold_ms / 1000.0
+        hold_s = (default_click_hold_ms(click_count) if hold_ms is None else hold_ms) / 1000.0
         await self._page.mouse.down(button=button, click_count=click_count)
         if hold_s > 0:
             await asyncio.sleep(hold_s)

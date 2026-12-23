@@ -1,4 +1,4 @@
-from myuri.motion.click_model import click_hold_ms, drag_carry_speed, drag_end_ms, drag_start_ms, multi_click_gap_ms, pre_click_dwell_ms, retry_pause_ms
+from myuri.motion.click_model import click_hold_ms, default_click_hold_ms, drag_carry_speed, drag_end_ms, drag_start_ms, multi_click_gap_ms, pre_click_dwell_ms, retry_pause_ms
 from myuri.rng import make_rng
 
 
@@ -20,3 +20,13 @@ def test_hold_median_matches_recordings():
     rng = make_rng(3)
     hold = sorted(click_hold_ms(rng) for _ in range(4000))
     assert 85 < hold[2000] < 101
+
+
+def test_default_hold_is_drawn_like_the_cursors_never_one_fixed_time():
+    from myuri.rng import make_rng
+
+    holds = [default_click_hold_ms() for _ in range(200)]
+    assert len(set(holds)) > 30
+    assert 35 <= min(holds) and max(holds) <= 400
+    assert [default_click_hold_ms(n, make_rng(3)) for n in (1, 2)] == [click_hold_ms(make_rng(3)), click_hold_ms(make_rng(3), True)]
+

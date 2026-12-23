@@ -114,4 +114,4 @@ export type {
 export { HumanTyper, realClock, repeatedKeys, type TyperInput, type HumanTyperOptions, type TypingClock } from './typing/typer.js'
 export { KeystrokeTiming, strokesForText, needsShift, type Stroke, type KeyAction } from './typing/timing.js'
 export { generateWheelPath, type WheelStyle, type WheelOptions } from './motion/wheel-model.js'
-export { clickHoldMs, preClickDwellMs, multiClickGapMs, retryPauseMs, dragStartMs, dragEndMs, dragCarrySpeed } from './motion/click-model.js'
+export { clickHoldMs, defaultClickHoldMs, preClickDwellMs, multiClickGapMs, retryPauseMs, dragStartMs, dragEndMs, dragCarrySpeed } from './motion/click-model.js'

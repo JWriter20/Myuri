@@ -13,9 +13,9 @@ the drag figures.
 from __future__ import annotations
 
 import math
-from typing import Callable
+from typing import Callable, Optional
 
-from ..rng import gaussian
+from ..rng import default_rng, gaussian
 
 Rng = Callable[[], float]
 
@@ -40,6 +40,15 @@ def _lognormal(rng: Rng, params) -> int:
 def click_hold_ms(rng: Rng, later: bool = False) -> int:
     """Milliseconds a mouse button is held down; ``later`` for a press after the first of a run."""
     return _lognormal(rng, _LATER_HOLD if later else _HOLD)
+
+
+def default_click_hold_ms(click_count: int = 1, rng: Optional[Rng] = None) -> int:
+    """A hold for a driver's press when its caller gives none.
+
+    Drawn like the cursor's (:func:`click_hold_ms`), from the ambient random
+    source, never a fixed time.
+    """
+    return click_hold_ms(rng if rng is not None else default_rng, click_count > 1)
 
 
 def pre_click_dwell_ms(rng: Rng) -> int:

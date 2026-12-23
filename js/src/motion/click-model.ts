@@ -1,4 +1,4 @@
-import type { Rng } from '../rng.js'
+import { defaultRng, type Rng } from '../rng.js'
 import { gaussian } from '../rng.js'
 
 /**
@@ -107,4 +107,12 @@ export function dragEndMs(rng: Rng): number {
  */
 export function dragCarrySpeed(rng: Rng): number {
   return Math.max(0.4, Math.min(1.2, Math.exp(gaussian(rng, DRAG_CARRY_MU, DRAG_CARRY_SD))))
+}
+
+/**
+ * A hold for a driver's press when its caller gives none: drawn like the
+ * cursor's (`clickHoldMs`), from the ambient random source, never a fixed time.
+ */
+export function defaultClickHoldMs(clickCount = 1, rng: Rng = defaultRng): number {
+  return clickHoldMs(rng, clickCount > 1)
 }
