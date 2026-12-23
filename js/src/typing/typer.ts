@@ -264,7 +264,7 @@ export class HumanTyper {
       const delayMs = last === undefined ? 0 : a.at - last
       last = a.at
       if (a.key === 'Backspace') this.onBackspaceCallback?.()
-      else this.onCharacterCallback?.(a.key, delayMs)
+      else this.onCharacterCallback?.(a.key === 'Enter' ? '\n' : a.key === 'Tab' ? '\t' : a.key, delayMs)
     }
   }
 

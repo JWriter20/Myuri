@@ -556,7 +556,9 @@ describe('the field holds exactly the text', () => {
 describe('Cursor.key', () => {
   it('inserts a key no US key produces, as typing does', async () => {
     const sent: string[] = []
-    const input: TyperInput = {
+    const driver: Driver = {
+      async move() {},
+      async click() {},
       async down(k) {
         sent.push(`down:${k}`)
       },
@@ -566,10 +568,17 @@ describe('Cursor.key', () => {
       async insertText(t) {
         sent.push(`insert:${t}`)
       },
+      async wheel() {},
+      async press() {
+        throw new Error('a key goes through down/up')
+      },
+      async evaluate<A, R>(_fn: PageFunction<A, R>, _arg: A): Promise<R> {
+        return null as R
+      },
     }
-    const typer = new HumanTyper(input, { rng: makeRng(2), clock: virtualClock() })
-    await typer.press('é')
-    await typer.press('😀')
+    const cursor = new Cursor(driver, { seed: 2 })
+    await cursor.key('é')
+    await cursor.key('😀')
     expect(sent).toEqual(['insert:é', 'insert:😀'])
   })
 

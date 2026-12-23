@@ -24,7 +24,8 @@ out of date. Coordinates are in the viewport of the window that runs them.
 - ``FIELD_TEXT_JS``: ``() ->`` the focused text field's text; None when no
   text field has the focus (or it is in a closed shadow root); ``{"frame": True}``
   when the focus is in a frame of another origin, which this document cannot
-  enter (``Driver.field_text`` reads that frame's own document).
+  enter (the Playwright driver's ``field_text`` reads that frame's own
+  document; the default ``Driver.field_text`` gives None).
 - ``SETTLE_JS``: ``(el, {from, still, begin, timeout}) ->`` a promise of the
   element's box once it and its scroll stay the same over ``still`` animation
   frames in a row (see ``SETTLE_FRAMES`` in ``actions.py``).

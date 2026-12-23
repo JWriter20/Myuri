@@ -250,8 +250,8 @@ export interface FocusedField {
  * text), through open shadow roots and same-origin frames; null when no text
  * field has the focus or it is in a closed shadow root; `{ frame: true }` when
  * the focus is in a frame this document cannot enter (another origin), whose
- * own document a driver reads (`Driver.fieldText` does; one who evaluates this
- * directly gets the `{ frame: true }`). The typer reads it to correct what it typed.
+ * own document a driver may read (the Playwright driver's `fieldText` does; the
+ * default gives null, and one who evaluates this directly gets the `{ frame: true }`). The typer reads it to correct what it typed.
  */
 export const FIELD_TEXT_JS = (): string | null | { frame: true } => {
   let el = document.activeElement as HTMLElement | null

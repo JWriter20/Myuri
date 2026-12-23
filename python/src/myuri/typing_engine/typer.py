@@ -298,7 +298,7 @@ class HumanTyper:
                 if self._on_backspace is not None:
                     self._on_backspace()
             elif self._on_character is not None:
-                self._on_character(a.key, delay_ms)
+                self._on_character({"Enter": "\n", "Tab": "\t"}.get(a.key, a.key), delay_ms)
 
         return on_action
 
