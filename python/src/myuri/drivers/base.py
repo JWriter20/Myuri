@@ -177,6 +177,12 @@ class _FunctionDriver(Driver):
         else:
             await super().set_clipboard(text)
 
+    async def field_text(self) -> Optional[str]:
+        fn = self._fns.get("field_text")
+        if fn is not None:
+            return await fn()
+        return await super().field_text()
+
     async def insert_text(self, text: str) -> None:
         fn = self._fns.get("insert_text")
         if fn:
@@ -216,13 +222,15 @@ def define_driver(
     is_closed: Optional[Callable[[], bool]] = None,
     set_clipboard: Optional[AsyncFn] = None,
     insert_text: Optional[AsyncFn] = None,
+    field_text: Optional[AsyncFn] = None,
     dispose: Optional[AsyncFn] = None,
     mouse_down: Optional[AsyncFn] = None,
     mouse_up: Optional[AsyncFn] = None,
     os: Optional[str] = None,
 ) -> Driver:
     """Assemble a :class:`Driver` from callables. Only the input primitives and
-    ``evaluate`` are required; the rest get sensible defaults. ``os`` is
+    ``evaluate`` are required; the rest get sensible defaults (``field_text``:
+    :meth:`Driver.field_text`, which reads the page's document). ``os`` is
     :attr:`Driver.os`."""
     driver = _FunctionDriver(
         move=move,
@@ -235,6 +243,7 @@ def define_driver(
         is_closed=is_closed,
         set_clipboard=set_clipboard,
         insert_text=insert_text,
+        field_text=field_text,
         dispose=dispose,
         mouse_down=mouse_down,
         mouse_up=mouse_up,

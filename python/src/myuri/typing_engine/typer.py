@@ -281,12 +281,26 @@ class HumanTyper:
                 raise TypingMismatch(len(actual), len(wanted))
             backspaces, retype = repair_of(actual, wanted)
             fix = [Stroke("Backspace") for _ in range(backspaces)] if backspaces else [char_to_stroke(c) for c in retype]
-            await self._play(self._timing.plan(fix, last)[0], self._on_fix_action)
+            await self._play(self._timing.plan(fix, last)[0], self._fix_actions())
         raise AssertionError("unreachable")
 
-    def _on_fix_action(self, a: KeyAction) -> None:
-        if a.type == "down" and a.key == "Backspace" and self._on_backspace is not None:
-            self._on_backspace()
+    def _fix_actions(self) -> Callable[[KeyAction], None]:
+        """The callbacks for a fix's keys: a Backspace as ``on_backspace``, a
+        retyped character as ``on_character``."""
+        last: List[float] = []
+
+        def on_action(a: KeyAction) -> None:
+            if a.stroke is None or a.type == "up":
+                return
+            delay_ms = a.at - last[0] if last else 0.0
+            last[:] = [a.at]
+            if a.key == "Backspace":
+                if self._on_backspace is not None:
+                    self._on_backspace()
+            elif self._on_character is not None:
+                self._on_character(a.key, delay_ms)
+
+        return on_action
 
     async def _play(
         self,
@@ -350,7 +364,7 @@ class HumanTyper:
                             await send(self._input.up(key))
                         held.clear()
                         await handled()
-                        await self._play(self._timing.plan(fix.strokes)[0], self._on_fix_action)
+                        await self._play(self._timing.plan(fix.strokes)[0], self._fix_actions())
                         skip_to = fix.end
                         last = max(b.at for b in actions if b.stroke is not None and b.stroke <= skip_to)
                         start = self._clock.now() - last
@@ -400,6 +414,10 @@ class HumanTyper:
         # A trailing '+' is the '+' key ('Control++').
         main = "+" if key.endswith("+") else parts.pop()
         modifiers = parts[:-2] if key.endswith("+") else parts
+        # A character no US key produces ('é', an emoji) is inserted as typing inserts it.
+        if not modifiers and len(main) == 1 and char_to_stroke(main).insert:
+            await self._play(self._timing.plan([char_to_stroke(main)])[0])
+            return
         if needs_shift(main) and "Shift" not in modifiers:
             modifiers.append("Shift")
         await self._play(self._timing.plan_chord(modifiers, main))

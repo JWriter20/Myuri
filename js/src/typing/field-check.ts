@@ -2,8 +2,9 @@
  * Comparing a field with the text typed into it, as a person looks at what
  * they typed, and the keys that fix a difference.
  *
- * Letters and digits are what a person types; spaces and punctuation may be
- * the page's own formatting. A field matches the intended text when it holds
+ * Spaces, punctuation and the signs a mask writes ('+', '$') may be the page's
+ * own formatting; everything else (letters, digits, emoji, other symbols) is
+ * what a person types. A field matches the intended text when it holds
  * it exactly, or when it holds what the page's formatting makes of it:
  *
  *  - a mask that adds separators ('5551234567' shown as '(555) 123-4567'): the
@@ -12,18 +13,18 @@
  *    the text types separators and the field holds none;
  *  - a field that shows its text in capitals.
  *
- * Its letters and digits must always be the text's, in order: a page never
- * makes a letter or digit up or eats one, so any other difference (a key the
+ * What is typed must always be the text's, in order: a page never
+ * makes a typed character up or eats one, so any other difference (a key the
  * browser repeated, a key that was lost) is a typing error, and is fixed.
  */
 
 /** Code points of `text`. */
 const points = (text: string) => Array.from(text)
 
-/** A letter or digit: what a person types, as against the page's formatting. */
-const typed = (char: string) => /[\p{L}\p{N}]/u.test(char)
+/** What a person types, as against what a page's formatting may write: spaces, punctuation, currency and math signs. */
+const typed = (char: string) => !/[\p{P}\p{Z}\p{Sc}\p{Sm}]/u.test(char)
 
-/** How the page formats the field: what may stand in it beside the text's letters and digits. */
+/** How the page formats the field: what may stand in it beside what the text types. */
 interface Format {
   /** Separators the field holds that the text never types. */
   adds: Set<string>

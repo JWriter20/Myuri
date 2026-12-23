@@ -497,6 +497,15 @@ export class Actions<T = unknown> {
    * {@link Missed}. With `press: false` the cursor stops on the element.
    */
   async click(target: T, options: ClickOptions = {}): Promise<void> {
+    // What one click learned of the lists it wheeled is not kept for later measures.
+    try {
+      await this.clickOnce(target, options)
+    } finally {
+      this.listsStill = false
+    }
+  }
+
+  private async clickOnce(target: T, options: ClickOptions): Promise<void> {
     const { button = 'left', clickCount = 1, modifiers = [], position, force = false, press = true, timeout, attempts } = options
     const host = this.host
     const deadline = timeout ? host.now() + timeout : Infinity

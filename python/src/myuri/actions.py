@@ -516,6 +516,24 @@ class Actions:
         None: no limit), then raises :class:`Missed`. With ``press=False`` the
         cursor stops on the element.
         """
+        # What one click learned of the lists it wheeled is not kept for later measures.
+        try:
+            yield from self._click(target, button, click_count, modifiers, position, force, press, timeout, attempts)
+        finally:
+            self._lists_still = False
+
+    def _click(
+        self,
+        target: Any,
+        button: str,
+        click_count: int,
+        modifiers: Sequence[str],
+        position: Optional[Mapping[str, float]],
+        force: bool,
+        press: bool,
+        timeout: Optional[float],
+        attempts: Optional[int],
+    ) -> Flow:
         host = self.host
         deadline = host.now() + timeout if timeout else math.inf
         self._lists_still = False

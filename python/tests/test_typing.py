@@ -439,9 +439,13 @@ def test_stall_between_keydown_and_keyup_leaves_exactly_the_text():
         clock = VirtualClock()
         # A 588 ms stall after the nth keydown, as a blocked event loop can hold a key.
         field = RepeatingField(clock, lambda i, key, n=n: 588 if i == n else 0)
-        asyncio.run(HumanTyper(field, mistake_multiplier=0, rng=make_rng(4), clock=clock).type(STALL_TEXT))
+        chars = []
+        typer = HumanTyper(field, mistake_multiplier=0, rng=make_rng(4), clock=clock, on_character=lambda c, _ms: chars.append(c))
+        asyncio.run(typer.type(STALL_TEXT))
         assert field.repeated > 0, f"stall at key {n}"
         assert field.value == STALL_TEXT
+        # The characters retyped by the fix are reported as typed too.
+        assert "".join(chars) == STALL_TEXT + STALL_TEXT[n:]
 
 
 def test_stall_before_a_correction_corrects_from_the_field_not_a_count():
@@ -609,9 +613,11 @@ def test_an_unread_field_is_reported_and_one_the_page_keeps_changing_raises():
 
 
 def test_field_holds_compares_with_the_text_as_the_page_formats_it():
-    for a, w in [("(555) 123-4567", "5551234567"), ("5551234567", "555-123-4567"), ("12/25/2026", "12252026"), ("ABC DEF", "abc def"), ("(555) 123-", "555123")]:
+    for a, w in [("(555) 123-4567", "5551234567"), ("5551234567", "555-123-4567"), ("12/25/2026", "12252026"), ("ABC DEF", "abc def"), ("(555) 123-", "555123"), ("$1,250", "1250"), ("+1 (555) 123-4567", "15551234567")]:
         assert field_holds(a, w), (a, w)
-    for a, w in [("Synnnnnthetic", "Synthetic"), ("Syntetic", "Synthetic"), ("(555) 123-456", "5551234567"), ("1225/2026", "12/25/2026"), ("abc", "Abc"), ("ab", "a b"), ("abcx", "abc")]:
+    # An emoji or other symbol is typed, not the page's formatting.
+    symbols = [("ok", "ok 😀😁"), ("ok 😀", "ok"), ("hi", "hi ©"), ("hi^", "hi")]
+    for a, w in [("Synnnnnthetic", "Synthetic"), ("Syntetic", "Synthetic"), ("(555) 123-456", "5551234567"), ("1225/2026", "12/25/2026"), ("abc", "Abc"), ("ab", "a b"), ("abcx", "abc"), *symbols]:
         assert not field_holds(a, w), (a, w)
     assert repair_of("Synnnnnthetic", "Synthetic") == (10, "thetic")
     assert repair_of("(555) 1233-4567", "5551234567") == (6, "4567")
@@ -667,3 +673,28 @@ async def test_cursor_key_sends_the_keyup_on_the_typing_clock_not_once_the_page_
     assert sorted(driver.sent[2:]) == ["up:Control", "up:a"]
     assert ups_sent_by == 2
     assert time.monotonic() - start > 1.1
+
+
+def test_press_inserts_a_key_no_us_key_produces():
+    class Recorder:
+        def __init__(self):
+            self.sent = []
+
+        async def down(self, key):
+            self.sent.append(f"down:{key}")
+
+        async def up(self, key):
+            self.sent.append(f"up:{key}")
+
+        async def insert_text(self, text):
+            self.sent.append(f"insert:{text}")
+
+    rec = Recorder()
+    typer = HumanTyper(rec, rng=make_rng(2), clock=VirtualClock())
+
+    async def both():
+        await typer.press("é")
+        await typer.press("😀")
+
+    asyncio.run(both())
+    assert rec.sent == ["insert:é", "insert:😀"]

@@ -39,9 +39,11 @@ async def scroll_offset_of(driver: Driver) -> float:
     return await driver.evaluate("() => window.scrollY", None)
 
 
-async def next_frames(driver: Driver, frames: int) -> None:
-    """Wait for the page to draw ``frames`` animation frames (``FRAMES_JS``)."""
-    await driver.evaluate(FRAMES_JS, {"frames": frames, "timeout": SETTLE_FRAMES["timeout"]})
+async def next_frames(driver: Driver, frames: int, timeout: Optional[float] = None) -> None:
+    """Wait for the page to draw ``frames`` animation frames (``FRAMES_JS``),
+    at most ``timeout`` ms (``SETTLE_FRAMES["timeout"]`` at most)."""
+    cap = SETTLE_FRAMES["timeout"] if timeout is None else max(0.0, min(timeout, SETTLE_FRAMES["timeout"]))
+    await driver.evaluate(FRAMES_JS, {"frames": frames, "timeout": cap})
 
 
 async def until_still(driver: Driver, read: Callable[[], Awaitable[Any]]) -> Any:
@@ -71,4 +73,4 @@ async def wait_for_element(driver: Driver, selector: str, timeout: float) -> boo
             return True
         if time.monotonic() >= deadline:
             return False
-        await next_frames(driver, 1)
+        await next_frames(driver, 1, (deadline - time.monotonic()) * 1000.0)

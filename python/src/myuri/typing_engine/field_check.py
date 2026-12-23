@@ -1,7 +1,8 @@
 """Comparing a field with the text typed into it, and the keys that fix a difference.
 
-Python mirror of ``js/src/typing/field-check.ts``. Letters and digits are what
-a person types; spaces and punctuation may be the page's own formatting. A field
+Python mirror of ``js/src/typing/field-check.ts``. Spaces, punctuation and the
+signs a mask writes ('+', '$') may be the page's own formatting; everything else
+(letters, digits, emoji, other symbols) is what a person types. A field
 matches the intended text when it holds it exactly, or when it holds what the
 page's formatting makes of it:
 
@@ -11,8 +12,8 @@ page's formatting makes of it:
   text types two or more separators and the field holds none;
 - a field that shows its text in capitals.
 
-Its letters and digits must always be the text's, in order: a page never makes
-a letter or digit up or eats one, so any other difference (a key the browser
+What is typed must always be the text's, in order: a page never makes a typed
+character up or eats one, so any other difference (a key the browser
 repeated, a key that was lost) is a typing error, and is fixed.
 """
 
@@ -24,8 +25,10 @@ from typing import Tuple
 
 
 def _typed(char: str) -> bool:
-    """A letter or digit (``\\p{L}``/``\\p{N}``): what a person types, as against formatting."""
-    return unicodedata.category(char)[0] in ("L", "N")
+    """What a person types, as against what a page's formatting may write:
+    spaces, punctuation, currency and math signs (``P*``, ``Z*``, ``Sc``, ``Sm``)."""
+    category = unicodedata.category(char)
+    return not (category[0] in ("P", "Z") or category in ("Sc", "Sm"))
 
 
 def _is_letter(char: str) -> bool:

@@ -250,7 +250,8 @@ export interface FocusedField {
  * text), through open shadow roots and same-origin frames; null when no text
  * field has the focus or it is in a closed shadow root; `{ frame: true }` when
  * the focus is in a frame this document cannot enter (another origin), whose
- * own document a driver reads. The typer reads it to correct what it typed.
+ * own document a driver reads (`Driver.fieldText` does; one who evaluates this
+ * directly gets the `{ frame: true }`). The typer reads it to correct what it typed.
  */
 export const FIELD_TEXT_JS = (): string | null | { frame: true } => {
   let el = document.activeElement as HTMLElement | null
@@ -465,13 +466,18 @@ export const FRAMES_JS = (arg: FramesArgs): Promise<number> => {
   const view = (document.defaultView ?? window) as Window
   return new Promise((resolve) => {
     let drawn = 0
-    const stop = setTimeout(() => resolve(drawn), arg.timeout)
+    let done = false
+    const finish = () => {
+      done = true
+      clearTimeout(stop)
+      resolve(drawn)
+    }
+    const stop = setTimeout(finish, arg.timeout)
     const tick = () => {
+      if (done) return
       drawn++
-      if (drawn >= arg.frames) {
-        clearTimeout(stop)
-        resolve(drawn)
-      } else view.requestAnimationFrame(tick)
+      if (drawn >= arg.frames) finish()
+      else view.requestAnimationFrame(tick)
     }
     view.requestAnimationFrame(tick)
   })

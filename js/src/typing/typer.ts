@@ -246,7 +246,7 @@ export class HumanTyper {
       if (round === FIELD_REPAIRS_MAX) throw new TypingMismatch(points(actual).length, points(wanted).length)
       const { backspaces, retype } = repairOf(actual, wanted)
       const strokes = backspaces > 0 ? Array.from({ length: backspaces }, () => ({ key: 'Backspace' })) : points(retype).map(charToStroke)
-      await this.play(this.timing.plan(strokes, charToStroke(points(text).at(-1)!)).actions, this.onFixAction)
+      await this.play(this.timing.plan(strokes, charToStroke(points(text).at(-1)!)).actions, this.fixActions())
     }
   }
 
@@ -256,8 +256,16 @@ export class HumanTyper {
     return [...Array.from({ length: backspaces }, () => ({ key: 'Backspace' })), ...points(retype).map(charToStroke)]
   }
 
-  private onFixAction = (a: KeyAction) => {
-    if (a.type === 'down' && a.key === 'Backspace') this.onBackspaceCallback?.()
+  /** The callbacks for a fix's keys: a Backspace as `onBackspace`, a retyped character as `onCharacter`. */
+  private fixActions(): (a: KeyAction) => void {
+    let last: number | undefined
+    return (a) => {
+      if (a.stroke === undefined || a.type === 'up') return
+      const delayMs = last === undefined ? 0 : a.at - last
+      last = a.at
+      if (a.key === 'Backspace') this.onBackspaceCallback?.()
+      else this.onCharacterCallback?.(a.key, delayMs)
+    }
   }
 
   /**
@@ -313,7 +321,7 @@ export class HumanTyper {
             for (const key of held) send(this.input.up(key))
             held.clear()
             await handled()
-            await this.play(this.timing.plan(fix.strokes).actions, this.onFixAction)
+            await this.play(this.timing.plan(fix.strokes).actions, this.fixActions())
             skipTo = fix.end
             const last = Math.max(...actions.filter((b) => b.stroke !== undefined && b.stroke <= skipTo).map((b) => b.at))
             start = this.clock.now() - last
@@ -359,6 +367,11 @@ export class HumanTyper {
     // A trailing '+' is the '+' key ('Control++').
     const main = key.endsWith('+') ? '+' : parts.pop()!
     const modifiers = key.endsWith('+') ? parts.slice(0, -2) : parts
+    // A character no US key produces ('é', an emoji) is inserted as typing inserts it.
+    if (modifiers.length === 0 && points(main).length === 1 && charToStroke(main).insert) {
+      await this.play(this.timing.plan([charToStroke(main)]).actions)
+      return
+    }
     if (needsShift(main) && !modifiers.includes('Shift')) modifiers.push('Shift')
     await this.play(this.timing.planChord(modifiers, main))
   }

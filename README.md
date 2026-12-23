@@ -171,10 +171,10 @@ with the text, or with what the page's own formatting makes of it (a phone mask'
 dashes, a field that drops separators, one in capitals). Any other difference, a key the browser
 repeated because the host stalled before its keyup or a key the page lost, is fixed the way a
 person fixes a typo: Backspace back to the last right character, then retype the rest, with human
-timing. So the field ends holding exactly the text. Letters and digits must always match; only
-spaces and punctuation may be the page's.
+timing. So the field ends holding exactly the text. Everything typed must match (letters, digits,
+emoji); only spaces, punctuation and a mask's signs ('+', '$') may be the page's.
 
-`cursor.type()` resolves to `{ verified }`. The field is read in open shadow roots and in frames,
+`cursor.type()` resolves to `{ verified }`. Typing no text reads nothing and resolves `verified: true`. The field is read in open shadow roots and in frames,
 including frames of another origin with the Playwright drivers. When it can't be read (a closed
 shadow root, a frame of another origin with the Puppeteer or CDP driver, no text field focused, or
 a text with a Tab, which moves the focus), `verified` is false and `reason` says why. A field the

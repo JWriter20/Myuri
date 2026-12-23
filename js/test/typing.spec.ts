@@ -394,9 +394,12 @@ describe('a host that stalls between a keydown and its keyup', () => {
       const clock = virtualClock()
       // A 588 ms stall after the nth keydown, as a blocked event loop can hold a key.
       const { input, field } = repeatingField(clock, (i) => (i === n ? 588 : 0))
-      await new HumanTyper(input, { mistakeMultiplier: 0, rng: makeRng(4), clock }).type(TEXT)
+      const chars: string[] = []
+      await new HumanTyper(input, { mistakeMultiplier: 0, rng: makeRng(4), clock, onCharacter: (c) => chars.push(c) }).type(TEXT)
       expect(field.repeated, `stall at key ${n}`).toBeGreaterThan(0)
       expect(field.text).toBe(TEXT)
+      // The characters retyped by the fix are reported as typed too.
+      expect(chars.join('')).toBe(TEXT + TEXT.slice(n))
     }
   })
 
@@ -538,8 +541,10 @@ describe('the field holds exactly the text', () => {
   })
 
   it('compares a field with the text as the page formats it', () => {
-    const holds: [string, string][] = [['(555) 123-4567', '5551234567'], ['5551234567', '555-123-4567'], ['12/25/2026', '12252026'], ['ABC DEF', 'abc def'], ['(555) 123-', '555123']]
-    const differs: [string, string][] = [['Synnnnnthetic', 'Synthetic'], ['Syntetic', 'Synthetic'], ['(555) 123-456', '5551234567'], ['1225/2026', '12/25/2026'], ['abc', 'Abc'], ['ab', 'a b'], ['abcx', 'abc']]
+    const holds: [string, string][] = [['(555) 123-4567', '5551234567'], ['5551234567', '555-123-4567'], ['12/25/2026', '12252026'], ['ABC DEF', 'abc def'], ['(555) 123-', '555123'], ['$1,250', '1250'], ['+1 (555) 123-4567', '15551234567']]
+    const differs: [string, string][] = [['Synnnnnthetic', 'Synthetic'], ['Syntetic', 'Synthetic'], ['(555) 123-456', '5551234567'], ['1225/2026', '12/25/2026'], ['abc', 'Abc'], ['ab', 'a b'], ['abcx', 'abc'],
+      // An emoji or other symbol is typed, not the page's formatting.
+      ['ok', 'ok 😀😁'], ['ok 😀', 'ok'], ['hi', 'hi ©'], ['hi^', 'hi']]
     for (const [a, w] of holds) expect(fieldHolds(a, w), `${a} / ${w}`).toBe(true)
     for (const [a, w] of differs) expect(fieldHolds(a, w), `${a} / ${w}`).toBe(false)
     expect(repairOf('Synnnnnthetic', 'Synthetic')).toEqual({ backspaces: 10, retype: 'thetic' })
@@ -549,6 +554,25 @@ describe('the field holds exactly the text', () => {
 })
 
 describe('Cursor.key', () => {
+  it('inserts a key no US key produces, as typing does', async () => {
+    const sent: string[] = []
+    const input: TyperInput = {
+      async down(k) {
+        sent.push(`down:${k}`)
+      },
+      async up(k) {
+        sent.push(`up:${k}`)
+      },
+      async insertText(t) {
+        sent.push(`insert:${t}`)
+      },
+    }
+    const typer = new HumanTyper(input, { rng: makeRng(2), clock: virtualClock() })
+    await typer.press('é')
+    await typer.press('😀')
+    expect(sent).toEqual(['insert:é', 'insert:😀'])
+  })
+
   it('presses a chord with its keyup on the typing clock, not once the page handled the keydown', async () => {
     const sent: string[] = []
     let page = Promise.resolve()

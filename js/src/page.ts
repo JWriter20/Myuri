@@ -35,9 +35,9 @@ export async function scrollOffsetOf(driver: ResolvedDriver): Promise<number> {
   return await driver.evaluate(() => window.scrollY, null)
 }
 
-/** Wait for the page to draw `frames` animation frames (`FRAMES_JS`). */
-export async function nextFrames(driver: ResolvedDriver, frames: number): Promise<void> {
-  await driver.evaluate(FRAMES_JS, { frames, timeout: SETTLE_FRAMES.timeout })
+/** Wait for the page to draw `frames` animation frames (`FRAMES_JS`), at most `timeout` ms. */
+export async function nextFrames(driver: ResolvedDriver, frames: number, timeout: number = SETTLE_FRAMES.timeout): Promise<void> {
+  await driver.evaluate(FRAMES_JS, { frames, timeout: Math.max(0, Math.min(timeout, SETTLE_FRAMES.timeout)) })
 }
 
 /**
@@ -66,6 +66,6 @@ export async function waitForElement(driver: ResolvedDriver, selector: string, t
     if (driver.isClosed()) return false
     if (await boundingBoxOf(driver, selector)) return true
     if (performance.now() >= deadline) return false
-    await nextFrames(driver, 1)
+    await nextFrames(driver, 1, deadline - performance.now())
   }
 }
