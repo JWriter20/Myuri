@@ -109,7 +109,7 @@ class CursorActions extends Actions<string> {
 
   protected override async defaultWheel(dx: number, dy: number): Promise<void> {
     const host = this.host as DriverHost
-    const { steps, sent } = this.wheelPlan(dx, dy)
+    const { steps, sent } = await this.wheelPlan(dx, dy)
     const pre = await scrollOffsetOf(host.driver)
     const page = await host.evaluate<null, Box | null>('html', BOX_JS, null)
     await this.play(steps)

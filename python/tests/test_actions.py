@@ -789,3 +789,28 @@ def test_comes_back_from_that_scale_in_a_scroller_it_throws_from_limit_to_limit(
         a.scroll_passes = 8
         a.run(a.into_view("#t"))
         assert abs(host.scroll_y - (host.top - 300)) < 60
+
+
+def test_a_wheel_on_a_small_screen_never_scrolls_a_screen_in_one_event():
+    class ShortHost(FakeHost):
+        """A short window: 300 px high."""
+
+        def viewport(self):
+            return (1280, 300)
+
+    def wheel_events(host, seed):
+        a = actions(host, seed, settings={"scroll": {"device": "mouse"}})
+        # A page that moves 50 px a notch gets flicks of twice the notches, many of them in one frame.
+        a.wheel_scale = 2
+        a.run(a.wheel(0, 3400))
+        return [c[2] for c in host.calls if c[0] == "wheel"]
+
+    merged = 0
+    for seed in range(30):
+        sent = wheel_events(ShortHost(), seed)
+        assert sum(sent) == 6800
+        # In page px, each event moves less than the 300 px screen, by at least a notch.
+        assert all(d / 2 <= 300 - 100 / 2 for d in sent)
+        merged += sum(1 for d in wheel_events(FakeHost(), seed) if d / 2 > 300)
+    # Without the limit, some events would scroll more than the screen.
+    assert merged > 0

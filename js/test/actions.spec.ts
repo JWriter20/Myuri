@@ -765,6 +765,36 @@ describe('a scroll that runs into its scroller’s limit', () => {
   })
 })
 
+describe('a wheel on a small screen', () => {
+  it('never scrolls a screen in one event: the notches a frame merges past it go in the next frames', async () => {
+    /** A short window: 300 px high. */
+    class ShortHost extends FakeHost {
+      override viewport(): [number, number] {
+        return [1280, 300]
+      }
+    }
+    let merged = 0
+    for (let seed = 0; seed < 30; seed++) {
+      const host = new ShortHost()
+      const a = actions(host, seed, { settings: { scroll: { device: 'mouse' } } })
+      // A page that moves 50 px a notch gets flicks of twice the notches, many of them in one frame.
+      a.wheelScale = 2
+      await a.wheel(0, 3400)
+      const sent = host.calls.filter((c) => c[0] === 'wheel').map((c) => c[2] as number)
+      expect(sent.reduce((s, d) => s + d, 0)).toBe(6800)
+      // In page px, each event moves less than the 300 px screen, by at least a notch.
+      for (const d of sent) expect(d / 2).toBeLessThanOrEqual(300 - 100 / 2)
+      const free = new FakeHost()
+      const b = actions(free, seed, { settings: { scroll: { device: 'mouse' } } })
+      b.wheelScale = 2
+      await b.wheel(0, 3400)
+      merged += free.calls.filter((c) => c[0] === 'wheel' && (c[2] as number) / 2 > 300).length
+    }
+    // Without the limit, some events would scroll more than the screen.
+    expect(merged).toBeGreaterThan(0)
+  })
+})
+
 describe('a browser that stalls mid-scroll', () => {
   it('does not keep the scale read while part of the scroll was still to come', async () => {
     for (let seed = 1; seed <= 10; seed++) {

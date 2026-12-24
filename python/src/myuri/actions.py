@@ -36,6 +36,7 @@ from __future__ import annotations
 import inspect
 import itertools
 import math
+from dataclasses import replace
 from typing import Any, Callable, Dict, Generator, List, Mapping, Optional, Protocol, Sequence, Tuple, Union
 
 from .geometry import get_random_box_point, should_overshoot
@@ -752,14 +753,19 @@ class Actions:
         """How the wheel turns for the scroll under way."""
         return WheelSpec(self.device, self.settings.scroll.wheel, self.speed_irregularity, self.speed_factor, self.wheel_scale or 1.0)
 
-    def _wheel_plan(self, dx: float, dy: float) -> Tuple[List[Tuple], float]:
-        """The wheel steps for a scroll of (``dx``, ``dy``) page px, with the wheel px they send."""
+    def _wheel_plan(self, dx: float, dy: float) -> Flow:
+        """The wheel steps for a scroll of (``dx``, ``dy``) page px, with the wheel
+        px they send. No event carries a screen: at most the viewport less a notch."""
         m = self.wheel_scale or 1
-        steps = wheel_steps(dx * m, dy * m, self.rng, os=self.os, spec=self._wheel_spec())
+        width, height = yield self.host.viewport()
+        wheel = self.settings.scroll.wheel
+        unit = wheel.px_per_line if wheel.style == "macos" else wheel.px_per_notch
+        spec = replace(self._wheel_spec(), max_delta=(width * m - unit, height * m - unit))
+        steps = wheel_steps(dx * m, dy * m, self.rng, os=self.os, spec=spec)
         return steps, sum(step[2] for step in steps if step[0] == "wheel")
 
     def _default_wheel(self, dx: float, dy: float) -> Flow:
-        steps, sent = self._wheel_plan(dx, dy)
+        steps, sent = yield from self._wheel_plan(dx, dy)
         yield from self.play(steps)
         self._wheel_sent = sent
 

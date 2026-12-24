@@ -746,15 +746,22 @@ export class Actions<T = unknown> {
     }
   }
 
-  /** The wheel steps for a scroll of (`dx`, `dy`) page px, with the wheel px they send. */
-  protected wheelPlan(dx: number, dy: number): { steps: WheelStep[]; sent: number } {
+  /**
+   * The wheel steps for a scroll of (`dx`, `dy`) page px, with the wheel px
+   * they send. No event carries a screen: at most the viewport less a notch.
+   */
+  protected async wheelPlan(dx: number, dy: number): Promise<{ steps: WheelStep[]; sent: number }> {
     const m = this.wheelScale ?? 1
-    const steps = wheelSteps(dx * m, dy * m, this.rng, this.os, this.wheelSpec())
+    const [width, height] = await this.host.viewport()
+    const { style, pxPerLine, pxPerNotch } = this.settings.scroll.wheel
+    const unit = style === 'macos' ? pxPerLine : pxPerNotch
+    const maxDelta = { x: width * m - unit, y: height * m - unit }
+    const steps = wheelSteps(dx * m, dy * m, this.rng, this.os, { ...this.wheelSpec(), maxDelta })
     return { steps, sent: steps.reduce((sum, step) => sum + (step[0] === 'wheel' ? step[2] : 0), 0) }
   }
 
   protected async defaultWheel(dx: number, dy: number): Promise<void> {
-    const { steps, sent } = this.wheelPlan(dx, dy)
+    const { steps, sent } = await this.wheelPlan(dx, dy)
     await this.play(steps)
     this.wheelSent = sent
   }

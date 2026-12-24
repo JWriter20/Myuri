@@ -214,6 +214,11 @@ export interface WheelSpec {
   speedFactor: number
   /** Wheel px a page px takes, as Actions learns it: sizes a flick's notches (see `WheelOptions.strokeScale`). Default 1. */
   strokeScale?: number
+  /**
+   * The most wheel px one mouse event may carry, across (`x`) and down (`y`):
+   * a screen less a notch, so no event scrolls a whole screen. Default: no limit.
+   */
+  maxDelta?: { x: number; y: number }
 }
 
 /** Chromium ignores very small wheel deltas, so a trackpad's are sent in batches of at least this many px. */
@@ -224,10 +229,10 @@ const MIN_TRACKPAD_DELTA = 8
  * notches for a mouse, a stream of small deltas for a trackpad. `total` is the
  * distance the model planned.
  */
-export function wheelWith(distance: number, rng: Rng, spec: WheelSpec): { events: [number, number][]; end: number; total: number } {
+export function wheelWith(distance: number, rng: Rng, spec: WheelSpec, maxDelta?: number): { events: [number, number][]; end: number; total: number } {
   const mouse = spec.device === 'mouse'
   const model = mouse
-    ? generateWheelPath(distance, rng, { ...spec.wheel, strokeScale: spec.strokeScale })
+    ? generateWheelPath(distance, rng, { ...spec.wheel, strokeScale: spec.strokeScale, maxDelta })
     : scrollModel.generateScrollPath(distance, rng, undefined, spec.speedIrregularity)
   const raw: [number, number][] = []
   let end = 0
@@ -303,14 +308,14 @@ export function wheelSteps(deltaX: number, deltaY: number, rng: Rng, os: Os | un
   const out: WheelStep[] = []
   let t = 0
   if (deltaY !== 0) {
-    const { events, end } = wheelWith(deltaY, rng, spec)
+    const { events, end } = wheelWith(deltaY, rng, spec, spec.maxDelta?.y)
     for (const [at, d] of events) out.push(['wheel', 0, d, at])
     t = end
   }
   if (deltaX !== 0) {
     out.push(['key', 'Shift', 'down', t])
     t += Math.exp(gaussian(rng, ...SHIFT_WHEEL_LEAD)) / spec.speedFactor
-    const { events } = wheelWith(deltaX, rng, spec)
+    const { events } = wheelWith(deltaX, rng, spec, spec.maxDelta?.x)
     for (const [at, d] of events) out.push(os === 'macos' ? ['wheel', d, 0, t + at] : ['wheel', 0, d, t + at])
     t = out[out.length - 1][3] + Math.exp(gaussian(rng, ...SHIFT_WHEEL_TRAIL)) / spec.speedFactor
     out.push(['key', 'Shift', 'up', t])

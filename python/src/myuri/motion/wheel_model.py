@@ -23,7 +23,7 @@ one on macOS, both in Firefox; see the TypeScript module for the fits.
 from __future__ import annotations
 
 import math
-from typing import Callable, List
+from typing import Callable, List, Optional
 
 from ..rng import gaussian
 from .scroll_model import ScrollEvent
@@ -80,7 +80,41 @@ def _lognormal(rng: Rng, mu: float, sd: float) -> float:
     return math.exp(gaussian(rng, mu, sd))
 
 
-def _notched_path(target: float, rng: Rng, px_per_notch: int, stroke_scale: float) -> List[ScrollEvent]:
+def _max_units(max_delta: Optional[float], unit: int) -> float:
+    """How many of ``unit`` px one event may carry under ``max_delta`` px: at least one."""
+    return math.inf if max_delta is None else max(1, math.floor(max_delta / unit))
+
+
+def _cap_frames(frames: List[List[int]], most: float) -> List[List[int]]:
+    """Frames that carry at most ``most`` notches each: a frame's notches past
+    it go in the frames after it, merged with any that land there. A host that
+    falls behind merges a fast flick's notches into one event; a wheel never
+    jumps a screen at once, so they are spread over frames as they came."""
+    if all(notches <= most for _, notches in frames):
+        return frames
+    out: List[List[int]] = []
+    carry = 0
+    at = -math.inf
+    for frame, notches in frames:
+        while carry > 0 and at + 1 < frame:
+            at += 1
+            take = int(min(carry, most))
+            out.append([int(at), take])
+            carry -= take
+        total = notches + carry
+        take = int(min(total, most))
+        out.append([frame, take])
+        carry = total - take
+        at = frame
+    while carry > 0:
+        at += 1
+        take = int(min(carry, most))
+        out.append([int(at), take])
+        carry -= take
+    return out
+
+
+def _notched_path(target: float, rng: Rng, px_per_notch: int, stroke_scale: float, max_delta: Optional[float] = None) -> List[ScrollEvent]:
     sign = _sign(target)
     left = max(1, _js_round(abs(target) / px_per_notch))
     # Each event's [frame, notch count]; the notches of one frame are one event.
@@ -107,15 +141,19 @@ def _notched_path(target: float, rng: Rng, px_per_notch: int, stroke_scale: floa
         left -= n
         start = last + regrip
 
-    # The last event waits out the final re-grip.
+    capped = _cap_frames(frames, _max_units(max_delta, px_per_notch))
+    # The last event waits out the final re-grip (at least a frame, when notches spilled past it).
+    end = max(start, (capped[-1][0] + 1) * FRAME_MS)
+
     def at(i: int) -> int:
-        return _js_round(frames[i][0] * FRAME_MS if i < len(frames) else start)
+        return _js_round(capped[i][0] * FRAME_MS if i < len(capped) else end)
 
-    return [ScrollEvent(delta_time=at(i + 1) - at(i), delta_y=sign * notches * px_per_notch) for i, (_, notches) in enumerate(frames)]
+    return [ScrollEvent(delta_time=at(i + 1) - at(i), delta_y=sign * notches * px_per_notch) for i, (_, notches) in enumerate(capped)]
 
 
-def _mac_path(target: float, rng: Rng, px_per_line: int) -> List[ScrollEvent]:
+def _mac_path(target: float, rng: Rng, px_per_line: int, max_delta: Optional[float] = None) -> List[ScrollEvent]:
     sign = _sign(target)
+    most = _max_units(max_delta, px_per_line)
     left = max(1, _js_round(abs(target) / px_per_line))
     events: List[ScrollEvent] = []
     lines = 0
@@ -133,7 +171,8 @@ def _mac_path(target: float, rng: Rng, px_per_line: int) -> List[ScrollEvent]:
             if f > 0:
                 step = 5 if rng() < 0.2 else 1 + math.floor(rng() * 3)
                 lines = min(peak, lines + step)
-            sent = min(lines, left)
+            # Lines past ``most`` are left for the frames and strokes after.
+            sent = int(min(lines, left, most))
             left -= sent
             last = f + 1 == frames or left == 0
             if last:
@@ -155,6 +194,7 @@ def generate_wheel_path(
     px_per_notch: int = 100,
     px_per_line: int = 16,
     stroke_scale: float = 1.0,
+    max_delta: Optional[float] = None,
 ) -> List[ScrollEvent]:
     """Plan a mouse-wheel scroll of about ``desired_d`` px.
 
@@ -167,12 +207,16 @@ def generate_wheel_path(
     covers as many page px as a recorded one when a notch moves the page more
     or less than ``px_per_notch``: pass the wheel px a page px takes (0.76
     where a 100 px notch moves the page 132 px).
+
+    ``max_delta`` is the most wheel px one event may carry, as a screen less a
+    notch: no event scrolls a whole screen. Notches (or lines) past it go in
+    the next frames, so the scroll's sum is the same. Default: no limit.
     """
     if _js_round(desired_d) == 0:
         return []
     if style == "macos":
-        return _mac_path(desired_d, rng, px_per_line)
-    return _notched_path(desired_d, rng, px_per_notch, stroke_scale)
+        return _mac_path(desired_d, rng, px_per_line, max_delta)
+    return _notched_path(desired_d, rng, px_per_notch, stroke_scale, max_delta)
 
 
 __all__ = ["generate_wheel_path"]

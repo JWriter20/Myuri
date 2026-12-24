@@ -128,7 +128,7 @@ class _CursorActions(Actions):
 
     def _default_wheel(self, dx: float, dy: float) -> Flow:
         host = self.host
-        steps, sent = self._wheel_plan(dx, dy)
+        steps, sent = yield from self._wheel_plan(dx, dy)
         pre = yield scroll_offset_of(host.driver)
         page = yield host.evaluate("html", BOX_JS, None)
         yield from self.play(steps)

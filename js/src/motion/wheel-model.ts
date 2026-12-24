@@ -71,6 +71,12 @@ export interface WheelOptions {
    * moves the page 132 px). Default 1.
    */
   strokeScale?: number
+  /**
+   * The most wheel px one event may carry, as a screen less a notch: no
+   * event scrolls a whole screen. Notches (or lines) past it go in the next
+   * frames, so the scroll's sum is the same. Default: no limit.
+   */
+  maxDelta?: number
 }
 
 const STROKE_MU = 5.215
@@ -114,7 +120,40 @@ function lognormal(rng: Rng, mu: number, sd: number): number {
   return Math.exp(gaussian(rng, mu, sd))
 }
 
-function notchedPath(target: number, rng: Rng, pxPerNotch: number, strokeScale: number): ScrollEvent[] {
+/** How many of `unit` px one event may carry under `maxDelta` px: at least one. */
+function maxUnits(maxDelta: number | undefined, unit: number): number {
+  return maxDelta == null ? Infinity : Math.max(1, Math.floor(maxDelta / unit))
+}
+
+/**
+ * Frames that carry at most `max` notches each: a frame's notches past it go
+ * in the frames after it, merged with any that land there. A host that falls
+ * behind merges a fast flick's notches into one event; a wheel never jumps a
+ * screen at once, so they are spread over frames as they came.
+ */
+function capFrames(frames: { frame: number; notches: number }[], max: number): { frame: number; notches: number }[] {
+  if (frames.every(({ notches }) => notches <= max)) return frames
+  const out: { frame: number; notches: number }[] = []
+  let carry = 0
+  let at = -Infinity
+  for (const { frame, notches } of frames) {
+    while (carry > 0 && at + 1 < frame) {
+      at++
+      const take = Math.min(carry, max)
+      out.push({ frame: at, notches: take })
+      carry -= take
+    }
+    const total = notches + carry
+    const take = Math.min(total, max)
+    out.push({ frame, notches: take })
+    carry = total - take
+    at = frame
+  }
+  for (; carry > 0; carry -= Math.min(carry, max)) out.push({ frame: ++at, notches: Math.min(carry, max) })
+  return out
+}
+
+function notchedPath(target: number, rng: Rng, pxPerNotch: number, strokeScale: number, maxDelta?: number): ScrollEvent[] {
   const sign = Math.sign(target)
   let left = Math.max(1, Math.round(Math.abs(target) / pxPerNotch))
   // Each event's frame and notch count; the notches of one frame are one event.
@@ -140,13 +179,16 @@ function notchedPath(target: number, rng: Rng, pxPerNotch: number, strokeScale: 
     left -= n
     start = last + regrip
   }
-  // The last event waits out the final re-grip.
-  const at = (i: number) => Math.round(i < frames.length ? frames[i].frame * FRAME_MS : start)
-  return frames.map(({ notches }, i) => ({ deltaTime: at(i + 1) - at(i), deltaY: sign * notches * pxPerNotch }))
+  const capped = capFrames(frames, maxUnits(maxDelta, pxPerNotch))
+  // The last event waits out the final re-grip (at least a frame, when notches spilled past it).
+  const end = Math.max(start, (capped[capped.length - 1].frame + 1) * FRAME_MS)
+  const at = (i: number) => Math.round(i < capped.length ? capped[i].frame * FRAME_MS : end)
+  return capped.map(({ notches }, i) => ({ deltaTime: at(i + 1) - at(i), deltaY: sign * notches * pxPerNotch }))
 }
 
-function macPath(target: number, rng: Rng, pxPerLine: number): ScrollEvent[] {
+function macPath(target: number, rng: Rng, pxPerLine: number, maxDelta?: number): ScrollEvent[] {
   const sign = Math.sign(target)
+  const most = maxUnits(maxDelta, pxPerLine)
   let left = Math.max(1, Math.round(Math.abs(target) / pxPerLine))
   const events: ScrollEvent[] = []
   let lines = 0
@@ -166,7 +208,8 @@ function macPath(target: number, rng: Rng, pxPerLine: number): ScrollEvent[] {
         const step = rng() < 0.2 ? 5 : 1 + Math.floor(rng() * 3)
         lines = Math.min(peak, lines + step)
       }
-      const sent = Math.min(lines, left)
+      // Lines past `most` are left for the frames and strokes after.
+      const sent = Math.min(lines, left, most)
       left -= sent
       const last = f + 1 === frames || left === 0
       const gap = Math.round(
@@ -191,6 +234,6 @@ export function generateWheelPath(desiredD: number, rng: Rng, options?: WheelOpt
   if (Math.round(desiredD) === 0) return []
   const style = options?.style ?? 'notched'
   return style === 'macos'
-    ? macPath(desiredD, rng, options?.pxPerLine ?? 16)
-    : notchedPath(desiredD, rng, options?.pxPerNotch ?? 100, options?.strokeScale ?? 1)
+    ? macPath(desiredD, rng, options?.pxPerLine ?? 16, options?.maxDelta)
+    : notchedPath(desiredD, rng, options?.pxPerNotch ?? 100, options?.strokeScale ?? 1, options?.maxDelta)
 }
