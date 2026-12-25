@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { clickHoldMs, dragCarrySpeed, dragEndMs, dragStartMs, multiClickGapMs, preClickDwellMs } from '../src/motion/click-model.js'
+import { clickHoldMs, defaultClickHoldMs, dragCarrySpeed, dragEndMs, dragStartMs, multiClickGapMs, preClickDwellMs, retryPauseMs } from '../src/motion/click-model.js'
 import { makeRng } from '../src/rng.js'
 
 const pct = (xs: number[], p: number): number => [...xs].sort((a, b) => a - b)[Math.floor((xs.length * p) / 100)]
@@ -33,5 +33,25 @@ describe('click timing model', () => {
     expect(Array.from({ length: 5 }, () => dragStartMs(r2))).toEqual([11, 15, 21, 4, 14])
     expect(Array.from({ length: 5 }, () => dragEndMs(r2))).toEqual([99, 6, 64, 13, 3])
     expect(Array.from({ length: 2 }, () => +dragCarrySpeed(r2).toFixed(6))).toEqual([0.89843, 0.598639])
+    const r3 = makeRng(7)
+    expect(Array.from({ length: 5 }, () => retryPauseMs(r3))).toEqual([572, 245, 188, 256, 240])
+  })
+
+  it('draws a driver\'s default hold like the cursor\'s, never one fixed time', async () => {
+    const holds = Array.from({ length: 200 }, () => defaultClickHoldMs())
+    expect(new Set(holds).size).toBeGreaterThan(30)
+    expect(Math.min(...holds)).toBeGreaterThanOrEqual(35)
+    expect(Math.max(...holds)).toBeLessThanOrEqual(400)
+    expect([1, 2].map((n) => defaultClickHoldMs(n, makeRng(3)))).toEqual([clickHoldMs(makeRng(3)), clickHoldMs(makeRng(3), true)])
+    // A prebuilt driver given no hold holds the button for a drawn time.
+    const { playwrightDriver } = await import('../src/drivers/playwright.js')
+    const times: number[] = []
+    let down = 0
+    const page = {
+      mouse: { down: async () => void (down = performance.now()), up: async () => void times.push(performance.now() - down) },
+    } as never
+    for (let i = 0; i < 8; i++) await playwrightDriver(page).click()
+    expect(new Set(times.map((t) => Math.round(t / 5))).size).toBeGreaterThan(2)
   })
 })
+

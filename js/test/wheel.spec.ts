@@ -113,6 +113,35 @@ describe('mouse wheel model', () => {
     expect(restarted).toBeGreaterThan(0)
   })
 
+  it('notched: no event carries more than maxDelta; the notches past it go in the next frames', () => {
+    // Big flicks land many notches in one 60 Hz frame; a 300 px screen takes at most 2 a notch event.
+    let merged = 0
+    for (let seed = 0; seed < 60; seed++) {
+      const free = generateWheelPath(6800, makeRng(seed), { strokeScale: 2 })
+      const ev = generateWheelPath(6800, makeRng(seed), { strokeScale: 2, maxDelta: 300 - 100 })
+      merged += free.filter((e) => Math.abs(e.deltaY) > 200).length
+      expect(ev.reduce((s, e) => s + e.deltaY, 0)).toBe(free.reduce((s, e) => s + e.deltaY, 0))
+      for (const e of ev) expect(Math.abs(e.deltaY)).toBeLessThanOrEqual(200)
+      // Spread over frames, a frame or more apart: no event is sent sooner after another.
+      for (const e of ev) expect(e.deltaTime).toBeGreaterThanOrEqual(16)
+      // The scroll takes no less time than without the limit.
+      const span = (xs: typeof ev) => xs.reduce((s, e) => s + e.deltaTime, 0)
+      expect(span(ev)).toBeGreaterThanOrEqual(span(free))
+    }
+    expect(merged).toBeGreaterThan(20)
+    // A limit no frame reaches changes nothing, and one smaller than a notch still sends whole notches.
+    expect(generateWheelPath(6800, makeRng(3), { maxDelta: 1e6 })).toEqual(generateWheelPath(6800, makeRng(3)))
+    for (const e of generateWheelPath(-900, makeRng(3), { maxDelta: 40 })) expect(e.deltaY).toBe(-100)
+  })
+
+  it('macos: no event carries more than maxDelta, and the lines past it come later', () => {
+    for (let seed = 0; seed < 30; seed++) {
+      const ev = generateWheelPath(-4000, makeRng(seed), { style: 'macos', maxDelta: 100 })
+      expect(ev.reduce((s, e) => s + e.deltaY, 0)).toBe(-250 * 16)
+      for (const e of ev) expect(Math.abs(e.deltaY)).toBeLessThanOrEqual(6 * 16)
+    }
+  })
+
   it('is deterministic per seed', () => {
     expect(generateWheelPath(777, makeRng(5))).toEqual(generateWheelPath(777, makeRng(5)))
     expect(generateWheelPath(777, makeRng(5), { style: 'macos' })).toEqual(

@@ -19,7 +19,10 @@ part is called as ``fn(host, *args, default=, rng=, play=)``:
 - ``point(box, attempt)``: the ``(x, y)`` in a :class:`BoundingBox` to press.
 - ``reaches(target, x, y, pressing)``: why a press at (x, y) would miss
   ``target``, or None.
-- ``into_view(target)``: scroll ``target`` into view.
+- ``into_view(target)``: scroll ``target`` into view: the wheel over the
+  scroller that can move it (a nested list, one that hides its overflow and
+  scrolls by the page's handler, a frame or the page), pass after pass while
+  it comes closer.
 - ``wheel(dx, dy)``: turn the wheel.
 - ``type(text)`` and ``key(key)``: type text, or press a key or chord.
 
@@ -33,10 +36,12 @@ from __future__ import annotations
 import inspect
 import itertools
 import math
+from dataclasses import replace
 from typing import Any, Callable, Dict, Generator, List, Mapping, Optional, Protocol, Sequence, Tuple, Union
 
 from .geometry import get_random_box_point, should_overshoot
-from .page_functions import FRAME_VIEW_JS, HIT_TEST_JS, SCROLL_EDGE, SCROLL_PAD, SCROLL_PLAN_JS
+from .motion.click_model import retry_pause_ms
+from .page_functions import FRAME_VIEW_JS, HIT_TEST_JS, SCROLL_EDGE, SCROLL_PAD, SCROLL_PLAN_JS, SETTLE_JS
 from .plan import CLICK_RUN_MS, WheelSpec, move_with, plan_click, plan_point, plan_press, plan_type, wheel_steps, wheel_style_for
 from .rng import Rng
 from .settings import MyuriSettings, resolve_settings
@@ -47,13 +52,22 @@ Flow = Generator[Any, Any, Any]
 
 PARTS = ("move", "press", "point", "reaches", "into_view", "wheel", "type", "key")
 
-RETRY_MS = (0, 20, 100, 100, 500)
-"""The waits between attempts at a click, as Playwright waits between attempts at an action."""
-
 SCROLL_PASSES = 3
-"""Scroll plans played before an element is taken as in view (one that moves as it scrolls needs more than one)."""
+"""Scroll plans played without bringing the element closer before it is taken
+as in view as far as it goes. A pass that brings it closer than any before is
+not counted: a person keeps scrolling while the target comes."""
 
-LANDING_MS = (50, 1000)
+SCROLL_PASSES_MAX = 12
+"""Scroll plans played at most for one scroll into view, a safety stop for a page that keeps moving the target."""
+
+SETTLE_FRAMES = {"still": 3, "begin": 12, "timeout": 1500}
+"""How a scroll is waited for to land: the element and its scroll stay the
+same over ``still`` animation frames in a row; a scroll that has not moved it
+is given ``begin`` frames to start; ``timeout`` ms is only a safety stop (see
+``SETTLE_JS``). Frames, not a fixed pause."""
+
+AIM_GRID = 3
+"""Cells a side of the grid the target's visible part is looked at in, for the part it is on top at."""
 
 # Until the wheel is calibrated, a scroll into view of more than ``min_px`` page
 # px turns only ``share`` of it first and measures how far the page moved, so
@@ -68,7 +82,6 @@ def wheel_scale_from(sent: float, moved: float) -> Optional[float]:
     if not (abs(sent) > 10 and abs(moved) > 10) or (sent > 0) != (moved > 0):
         return None
     return min(WHEEL_SCALE_RANGE[1], max(WHEEL_SCALE_RANGE[0], _js_round((sent / moved) * 100) / 100))
-"""How often a wheel's scroll is checked for having landed, and how long it may take."""
 
 _BUTTONS = ("left", "right", "middle")
 
@@ -124,7 +137,7 @@ class Host(Protocol):
     def key_up(self, key: str) -> Any: ...
     def insert_text(self, text: str) -> Any: ...
     def evaluate(self, target: Any, fn: str, arg: Any) -> Any:
-        """Run the page function ``(el, arg) => ...`` on the target's element, in its own window."""
+        """Run the page function ``(el, arg) => ...`` on the target's element, in its own window, awaiting a promise it returns."""
     def offset(self, target: Any) -> Any:
         """``(dx, dy)`` from the target's window to the page, or None when the target has no element."""
     def viewport(self) -> Any:
@@ -281,6 +294,10 @@ class Actions:
         self._placed = False
         self._moved_at = -math.inf
         self._released_at = -math.inf
+        # A wheel over a list that hides its overflow moved nothing during this click: such lists are not scrollers.
+        self._lists_still = False
+        # A check run just before the button goes down; a reason is a miss. Set by click for its press.
+        self._at_press: Optional[Callable[[], Flow]] = None
 
     def run(self, flow: Flow) -> Any:
         """Run a flow as the host needs: its result, or an awaitable of it."""
@@ -349,12 +366,16 @@ class Actions:
 
     def press(self, button: str = "left", click_count: int = 1, modifiers: Sequence[str] = ()) -> Flow:
         """Press where the cursor is, ``click_count`` times, holding ``modifiers``."""
-        for key in modifiers:
-            yield self.host.key_down(key)
-        yield from self._part("press", button, click_count)
-        self._released_at = self.host.now()
-        for key in reversed(modifiers):
-            yield self.host.key_up(key)
+        held = []
+        try:
+            for key in modifiers:
+                yield self.host.key_down(key)
+                held.append(key)
+            yield from self._part("press", button, click_count)
+            self._released_at = self.host.now()
+        finally:
+            for key in reversed(held):
+                yield self.host.key_up(key)
 
     def click_at(self, x: float, y: float, button: str = "left", click_count: int = 1) -> Flow:
         """Move to (x, y) and press there."""
@@ -375,6 +396,7 @@ class Actions:
 
     def into_view(self, target: Any) -> Flow:
         """Scroll ``target`` into view with the wheel."""
+        self._lists_still = False
         return (yield from self._part("into_view", target))
 
     def _around(self, target: Any, page: Optional[Dict[str, float]] = None) -> Flow:
@@ -419,6 +441,8 @@ class Actions:
                 arg["still"] = not of["scrolls"]
             if part is not None:
                 arg["part"] = _shifted(part, -x, -y)
+            if self._lists_still:
+                arg["lists"] = False
             return arg
 
         plan = yield self.host.evaluate(target, SCROLL_PLAN_JS, args(dx, dy, around[-1] if around else None))
@@ -454,7 +478,8 @@ class Actions:
             if outer is not None and not outer["inView"] and abs(outer["deltaY"]) >= 1:
                 plan.update(
                     deltaY=outer["deltaY"], hoverX=outer["hoverX"] + x, hoverY=outer["hoverY"] + y,
-                    isPage=outer["isPage"], room=outer.get("room"))
+                    isPage=outer["isPage"], room=outer.get("room"),
+                    wheelOnly=outer.get("wheelOnly", False), offset=outer.get("offset"))
                 return plan
         if narrow:
             plan["deltaY"] = 0
@@ -479,15 +504,40 @@ class Actions:
         attempts: Optional[int] = None,
     ) -> Flow:
         """
-        Scroll ``target`` into view, move onto it and press. ``position`` is a
-        point from the element's padding box, as Playwright takes it; without
-        it, the point is chosen in the element's visible part. Unless ``force``,
-        the press must reach the element. A miss is tried again, until
-        ``attempts`` tries or ``timeout`` ms (0 or None: no limit), then raises
-        :class:`Missed`. With ``press=False`` the cursor stops on the element.
+        Scroll ``target`` into view, move onto it and press, as a person does.
+        ``position`` is a point from the element's padding box, as Playwright
+        takes it; without it, the point is chosen in the element's visible
+        part, where the element is on top (not under a caption or bar drawn
+        over part of it). Unless ``force``, the press must reach the element:
+        it is checked once the cursor is there, and again just before the
+        button goes down, since a scroll still landing or a page moving the
+        target can carry it off the pointer meanwhile. A miss is tried again
+        once the target has settled and the person has looked again
+        (``retry_pause_ms``), until ``attempts`` tries or ``timeout`` ms (0 or
+        None: no limit), then raises :class:`Missed`. With ``press=False`` the
+        cursor stops on the element.
         """
+        # What one click learned of the lists it wheeled is not kept for later measures.
+        try:
+            yield from self._click(target, button, click_count, modifiers, position, force, press, timeout, attempts)
+        finally:
+            self._lists_still = False
+
+    def _click(
+        self,
+        target: Any,
+        button: str,
+        click_count: int,
+        modifiers: Sequence[str],
+        position: Optional[Mapping[str, float]],
+        force: bool,
+        press: bool,
+        timeout: Optional[float],
+        attempts: Optional[int],
+    ) -> Flow:
         host = self.host
         deadline = host.now() + timeout if timeout else math.inf
+        self._lists_still = False
         for attempt in itertools.count():
             try:
                 yield from self._part("into_view", target)
@@ -500,7 +550,10 @@ class Actions:
                 elif plan["region"] is None:
                     raise Missed(CUT_OFF if plan.get("cutOff") else "element is outside of the viewport or covered")
                 else:
-                    x, y = yield from self._part("point", BoundingBox(**plan["region"]), attempt)
+                    region = BoundingBox(**plan["region"])
+                    x, y = yield from self._part("point", region, attempt)
+                    if not force:
+                        x, y = yield from self._aim(target, region, (x, y), attempt, press)
                 yield from self._part("move", x, y)
                 if not force:
                     at = self.cursor if self._placed else Vector(x, y)
@@ -508,12 +561,53 @@ class Actions:
                     if reason:
                         raise Missed(reason)
                 if press:
-                    yield from self.press(button, click_count, modifiers)
+                    # Checked again at the press, where the cursor is then.
+                    def at_press(x: float = x, y: float = y) -> Flow:
+                        at = self.cursor if self._placed else Vector(x, y)
+                        return (yield from self._part("reaches", target, at.x, at.y, True))
+
+                    self._at_press = None if force else at_press
+                    try:
+                        yield from self.press(button, click_count, modifiers)
+                    finally:
+                        self._at_press = None
                 return None
             except Missed:
                 if (attempts is not None and attempt + 1 >= attempts) or host.now() >= deadline:
                     raise
-                yield from self._wait(RETRY_MS[min(attempt, len(RETRY_MS) - 1)])
+                # Wait for the target to stop moving, then look again before aiming anew.
+                yield from self._landed(target, None)
+                yield from self._wait(retry_pause_ms(self.rng))
+
+    def _aim(self, target: Any, region: BoundingBox, p: Tuple[float, float], attempt: int, press: bool) -> Flow:
+        """The point to move to: ``p``, or, when the target is not on top at
+        ``p`` (a caption or bar is drawn over that part of it), one in the part
+        a person can see: the region is looked at in an ``AIM_GRID`` by
+        ``AIM_GRID`` grid, and the point is chosen in the clear cell nearest
+        ``p``. When no cell is clear, ``p``: the check once the cursor is
+        there decides."""
+        first = yield from self._part("reaches", target, p[0], p[1], press)
+        # A disabled target is not on top anywhere else either.
+        if not first or first == "element is not enabled":
+            return p
+        w, h = region.width / AIM_GRID, region.height / AIM_GRID
+        best: Optional[BoundingBox] = None
+        best_distance = math.inf
+        for i in range(AIM_GRID):
+            for j in range(AIM_GRID):
+                cell = BoundingBox(region.x + i * w, region.y + j * h, w, h)
+                cx, cy = cell.x + w / 2, cell.y + h / 2
+                distance = math.hypot(cx - p[0], cy - p[1])
+                if distance < best_distance:
+                    reason = yield from self._part("reaches", target, cx, cy, press)
+                    if not reason:
+                        best, best_distance = cell, distance
+        if best is None:
+            return p
+        q = yield from self._part("point", best, attempt + 1)
+        # The cell's middle is clear; a point near its edge may not be.
+        missed = yield from self._part("reaches", target, q[0], q[1], press)
+        return (best.x + w / 2, best.y + h / 2) if missed else q
 
     # ---- default parts --------------------------------------------------------
 
@@ -552,6 +646,10 @@ class Actions:
         since = now - self._released_at if resting else None
         planned = plan_click(self.rng, os=self.os, click_count=click_count, since_release_ms=since)
         yield from self._wait(planned["dwell_ms"] if resting else self._moved_at + planned["dwell_ms"] - now)
+        # The target may have moved off the pointer while the hand rested.
+        reason = (yield from self._at_press()) if self._at_press is not None else None
+        if reason:
+            raise Missed(reason)
         # A press continuing a run is the run's next click.
         first = 2 if since is not None and since < CLICK_RUN_MS else 1
         presses = planned["presses"]
@@ -579,19 +677,36 @@ class Actions:
         return (yield self.host.evaluate(target, HIT_TEST_JS, {"x": x - offset[0], "y": y - offset[1], "pressing": pressing}))
 
     def _default_into_view(self, target: Any) -> Flow:
-        i = 0
         probed = False
-        while i < self.scroll_passes:
+        closest = math.inf
+        idle = 0
+        for _ in range(SCROLL_PASSES_MAX):
             plan = yield from self.measure(target)
             if plan is None or plan["inView"] or abs(plan["deltaY"]) < 1:
                 return None
+            # A pass that brought the target closer than ever is progress, and the probe is a person's first flick:
+            # neither counts against the passes; the passes that did not bring it closer do.
+            distance = abs(plan["deltaY"])
+            if distance >= closest:
+                idle += 1
+                if idle >= self.scroll_passes:
+                    return None
+            closest = min(closest, distance)
             # Over the scroller the plan chose, so the wheel scrolls it.
             yield from self._part("move", plan["hoverX"], plan["hoverY"])
             probe = not probed and self.wheel_scale is None and abs(plan["deltaY"]) > WHEEL_PROBE["min_px"]
             probed = probed or probe
             self._wheel_sent = math.nan
             yield from self._part("wheel", 0, plan["deltaY"] * WHEEL_PROBE["share"] if probe else plan["deltaY"])
-            yield from self._landed(target)
+            yield from self._landed(target, plan["box"])
+            wheel_only = plan.get("wheelOnly", False)
+            if wheel_only:
+                # A list that hides its overflow and did not scroll has no wheel handler: nothing scrolls it, and
+                # it is not tried again for this click.
+                after = yield from self.measure(target)
+                if after is not None and after.get("wheelOnly") and after.get("offset") == plan.get("offset"):
+                    self._lists_still = True
+                    return None
             # The target moves up the page as the page scrolls down. A scroller
             # that ran out (no move left in the plan) may have cut the scroll short.
             # Read after every scroll, not only the first: a browser that stalls
@@ -601,45 +716,56 @@ class Actions:
             # A scroll that ran into its scroller's limit moved what room there was,
             # whatever the wheel asked for: the scale is at most what it reads, so
             # it may lower the scale (one read at a stall swings the scroller from
-            # limit to limit) and never raises or sets it.
-            after = yield from self.measure(target)
-            moved = plan["box"]["y"] - after["box"]["y"] if after is not None else 0
-            read = wheel_scale_from(self._wheel_sent, moved) if after is not None and abs(after["deltaY"]) >= 1 else None
-            room = plan.get("room")
-            at_limit = room is not None and abs(moved) >= room - 1
-            if read is not None and (not at_limit or (self.wheel_scale is not None and read < self.wheel_scale)):
-                self.wheel_scale = read
-            # The probe is a person's first flick, not one of the passes.
-            if not probe:
-                i += 1
+            # limit to limit) and never raises or sets it. A page's own wheel
+            # handler (a list that hides its overflow) scrolls by its own measure,
+            # which says nothing of the wheel.
+            if not wheel_only:
+                after = yield from self.measure(target)
+                moved = plan["box"]["y"] - after["box"]["y"] if after is not None else 0
+                read = wheel_scale_from(self._wheel_sent, moved) if after is not None and abs(after["deltaY"]) >= 1 else None
+                room = plan.get("room")
+                at_limit = room is not None and abs(moved) >= room - 1
+                if read is not None and (not at_limit or (self.wheel_scale is not None and read < self.wheel_scale)):
+                    self.wheel_scale = read
+            # The rest of a probe's scroll is still to come, so the next pass is measured afresh.
+            if probe:
+                closest = math.inf
         return None
 
-    def _landed(self, target: Any) -> Flow:
+    def _landed(self, target: Any, from_box: Optional[Dict[str, float]]) -> Flow:
         """Wait until the element stops moving, as a person waits for a scroll
-        to land before aiming; a page that never stops is given ``LANDING_MS``."""
-        every, limit = LANDING_MS
-        deadline = self.host.now() + limit
-        last = yield from self.measure(target)
-        while self.host.now() < deadline:
-            yield from self._wait(every)
-            plan = yield from self.measure(target)
-            if (plan and plan["box"]) == (last and last["box"]):
-                return None
-            last = plan
-        return None
+        to land before aiming (``SETTLE_FRAMES``). ``from_box`` is its box, in
+        page px, before the input that moves it; the frames around it are
+        waited for too. Returns its box in page px, or None when it is gone."""
+        offset = yield self.host.offset(target)
+        if offset is None:
+            return None
+        dx, dy = offset
+        start = None if from_box is None else {**from_box, "x": from_box["x"] - dx, "y": from_box["y"] - dy}
+        box = yield self.host.evaluate(target, SETTLE_JS, {**SETTLE_FRAMES, "from": start})
+        # A page function sees only its own window: a window around it that scrolls moves the frame it is in.
+        frames = getattr(self.host, "frames", None)
+        for frame in ((yield frames(target)) if frames is not None else None) or ():
+            yield self.host.evaluate(frame, SETTLE_JS, {**SETTLE_FRAMES, "from": None})
+        return None if box is None else {**box, "x": box["x"] + dx, "y": box["y"] + dy}
 
     def _wheel_spec(self) -> WheelSpec:
         """How the wheel turns for the scroll under way."""
         return WheelSpec(self.device, self.settings.scroll.wheel, self.speed_irregularity, self.speed_factor, self.wheel_scale or 1.0)
 
-    def _wheel_plan(self, dx: float, dy: float) -> Tuple[List[Tuple], float]:
-        """The wheel steps for a scroll of (``dx``, ``dy``) page px, with the wheel px they send."""
+    def _wheel_plan(self, dx: float, dy: float) -> Flow:
+        """The wheel steps for a scroll of (``dx``, ``dy``) page px, with the wheel
+        px they send. No event carries a screen: at most the viewport less a notch."""
         m = self.wheel_scale or 1
-        steps = wheel_steps(dx * m, dy * m, self.rng, os=self.os, spec=self._wheel_spec())
+        width, height = yield self.host.viewport()
+        wheel = self.settings.scroll.wheel
+        unit = wheel.px_per_line if wheel.style == "macos" else wheel.px_per_notch
+        spec = replace(self._wheel_spec(), max_delta=(width * m - unit, height * m - unit))
+        steps = wheel_steps(dx * m, dy * m, self.rng, os=self.os, spec=spec)
         return steps, sum(step[2] for step in steps if step[0] == "wheel")
 
     def _default_wheel(self, dx: float, dy: float) -> Flow:
-        steps, sent = self._wheel_plan(dx, dy)
+        steps, sent = yield from self._wheel_plan(dx, dy)
         yield from self.play(steps)
         self._wheel_sent = sent
 
@@ -653,4 +779,4 @@ class Actions:
         return (yield from self.play(_key_steps(plan_press(key, self.rng, os=self.os, wpm=t.wpm, pauses=t.pauses))))
 
 
-__all__ = ["Actions", "Host", "LANDING_MS", "Missed", "PARTS", "RETRY_MS", "SCROLL_PASSES", "run_async", "run_sync", "validate_steps"]
+__all__ = ["AIM_GRID", "Actions", "Host", "Missed", "PARTS", "SCROLL_PASSES", "SCROLL_PASSES_MAX", "SETTLE_FRAMES", "run_async", "run_sync", "validate_steps"]

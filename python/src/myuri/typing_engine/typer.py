@@ -11,7 +11,18 @@ Python mirror of ``js/src/typing/typer.ts``. Two stages:
 
 The timeline is played on one absolute clock: each action fires at
 ``start + at``, so driver round-trips are absorbed instead of being added to
-every gap. This module knows nothing about pages, elements or the host OS.
+every gap. Keys are sent on that clock, not once the page has handled the
+last: a busy page that held up a keyup would keep the key down long enough
+for the browser to repeat it ("Apt 3BBBBBBBBBB"). Text is sent after the keys
+before it.
+
+A host that stalls between a keydown and its keyup (a blocked event loop)
+still holds the key past the browser's repeat delay. With ``TyperInput.text``,
+the typer reads the field before each correction and at the end, as a person
+looks at what they typed: a correction deletes back to what the field really
+holds, and a key the browser repeated is deleted and the rest retyped, so the
+field holds exactly the text. This module knows nothing about pages, elements
+or the host OS.
 
 Driving a browser that paces keys itself (e.g. Camoufox's humanize keyboard
 channel) would add a second set of delays: run that channel raw.
@@ -23,13 +34,14 @@ import asyncio
 import random
 import time
 from dataclasses import dataclass
-from typing import Callable, List, Optional, Protocol, Tuple
+from typing import Awaitable, Callable, Dict, List, Optional, Protocol, Set, Tuple
 
 from ..rng import gaussian
 from ..settings import TypingPauses
 from .config import DEFAULT_WPM, WPM_STD
 from .markov import MarkovTyper, TypingEvent
-from .timing import KeyAction, KeystrokeTiming, Stroke, char_to_stroke
+from .field_check import field_holds, repair_of
+from .timing import KeyAction, KeystrokeTiming, Stroke, char_to_stroke, needs_shift
 
 Rng = Callable[[], float]
 
@@ -40,6 +52,9 @@ class TyperInput(Protocol):
     ``down``/``up`` take a key name ('a', 'A', 'Shift', 'Enter', ...). An
     optional ``insert_text(text)`` inserts code points no US-layout key
     produces (emoji, 'é'); without it they are sent through ``down``/``up``.
+    An optional ``text()`` gives the focused field's text, or None when no
+    text field has the focus; with it, corrections work from what the field
+    holds (see the module doc).
     """
 
     async def down(self, key: str) -> None: ...
@@ -114,6 +129,56 @@ def plan_typing(
     return strokes, actions, down_at
 
 
+@dataclass
+class _Fix:
+    """Strokes that stand for the planned ones up to ``end``."""
+
+    strokes: List[Stroke]
+    end: int
+
+
+FIELD_REPAIRS_MAX = 4
+"""Times the typer looks over the field and fixes it at the end before it gives up.
+
+A fix that deletes is looked at again before retyping: a mask's Backspace may
+take its own separator or a digit with it."""
+
+
+@dataclass
+class TypeResult:
+    """What typing a text came to.
+
+    ``verified``: the field was read after typing and holds exactly the text
+    (as the page formats it). False when it could not be read: see ``reason``.
+    """
+
+    verified: bool
+    reason: Optional[str] = None
+
+
+class TypingMismatch(Exception):
+    """The field still differs from the text after FIELD_REPAIRS_MAX fixes (the page keeps changing it)."""
+
+    def __init__(self, field_length: int, text_length: int) -> None:
+        # Lengths only: the text may be a password.
+        super().__init__(
+            f"myuri: the field holds {field_length} characters that are not the {text_length} typed, "
+            f"after {FIELD_REPAIRS_MAX} fixes"
+        )
+        self.field_length = field_length
+        self.text_length = text_length
+
+
+def _unreadable(text: str) -> Optional[str]:
+    """Why a text's field is not read: a Tab moves the focus on."""
+    return "the text has a Tab, which moves the focus to another field" if "\t" in text else None
+
+
+def _repair_strokes(actual: str, wanted: str) -> List[Stroke]:
+    backspaces, retype = repair_of(actual, wanted)
+    return [Stroke("Backspace") for _ in range(backspaces)] + [char_to_stroke(c) for c in retype]
+
+
 class HumanTyper:
     def __init__(
         self,
@@ -141,11 +206,43 @@ class HumanTyper:
         self._session_wpm = draw_session_wpm(self._rng, self._wpm)
         self._timing = KeystrokeTiming(self._session_wpm, self._rng, pauses)
 
-    async def type(self, text: str) -> None:
-        """Type text with human-like timing, errors, and corrections."""
+    async def type(self, text: str) -> TypeResult:
+        """Type text with human-like timing, errors, and corrections.
+
+        With ``TyperInput.text``, the field is read before each correction and
+        at the end, and any difference from the text (a key the browser
+        repeated, one that was lost) is fixed with Backspace and retyping, as a
+        person fixes a typo, so the field holds exactly the text, as the page
+        formats it.
+        """
         if not text:
-            return
+            return TypeResult(True)
         strokes, actions, down_at = plan_typing(text, self._mistake_multiplier, self._rng, self._timing)
+        read = getattr(self._input, "text", None)
+        skip = _unreadable(text)
+        base = await read() if read is not None and not skip else None
+        # What the field holds after each stroke, as the typist means it.
+        shown: List[str] = []
+        for st in strokes:
+            prev = shown[-1] if shown else ""
+            shown.append(prev[:-1] if st.char == "" else prev + st.char)
+        # Before a run of Backspaces, the field is checked against what it should hold: a difference is fixed in its place.
+        checks: Dict[int, Callable[[], Awaitable[Optional[_Fix]]]] = {}
+        if base is not None and read is not None:
+            for i, st in enumerate(strokes):
+                if st.char != "" or (i > 0 and strokes[i - 1].char == ""):
+                    continue
+                end = i
+                while end + 1 < len(strokes) and strokes[end + 1].char == "":
+                    end += 1
+
+                async def check(i: int = i, end: int = end, base: str = base) -> Optional[_Fix]:
+                    actual = await read()  # type: ignore[misc]
+                    if actual is None or field_holds(actual, base + (shown[i - 1] if i else "")):
+                        return None
+                    return _Fix(_repair_strokes(actual, base + shown[end]), end)
+
+                checks[i] = check
 
         def on_action(a: KeyAction) -> None:
             if a.stroke is None or a.type == "up":
@@ -161,40 +258,169 @@ class HumanTyper:
             if info.mistake and self._on_mistake is not None:
                 self._on_mistake(info.event.chars)
 
-        await self._play(actions, on_action)
+        await self._play(actions, on_action, checks)
+        if skip:
+            return TypeResult(False, skip)
+        if base is None or read is None:
+            return TypeResult(
+                False,
+                "no text field has the focus that the page lets myuri read"
+                if read is not None
+                else "the input gives no way to read the field",
+            )
+        # At the end, as a person looks over the field: any difference is fixed.
+        wanted = base + text
+        last = char_to_stroke(text[-1])
+        for round_ in range(FIELD_REPAIRS_MAX + 1):
+            actual = await read()
+            if actual is None:
+                return TypeResult(False, "the field lost the focus while it was typed in")
+            if field_holds(actual, wanted):
+                return TypeResult(True)
+            if round_ == FIELD_REPAIRS_MAX:
+                raise TypingMismatch(len(actual), len(wanted))
+            backspaces, retype = repair_of(actual, wanted)
+            fix = [Stroke("Backspace") for _ in range(backspaces)] if backspaces else [char_to_stroke(c) for c in retype]
+            await self._play(self._timing.plan(fix, last)[0], self._fix_actions())
+        raise AssertionError("unreachable")
+
+    def _fix_actions(self) -> Callable[[KeyAction], None]:
+        """The callbacks for a fix's keys: a Backspace as ``on_backspace``, a
+        retyped character as ``on_character``."""
+        last: List[float] = []
+
+        def on_action(a: KeyAction) -> None:
+            if a.stroke is None or a.type == "up":
+                return
+            delay_ms = a.at - last[0] if last else 0.0
+            last[:] = [a.at]
+            if a.key == "Backspace":
+                if self._on_backspace is not None:
+                    self._on_backspace()
+            elif self._on_character is not None:
+                self._on_character({"Enter": "\n", "Tab": "\t"}.get(a.key, a.key), delay_ms)
+
+        return on_action
 
     async def _play(
-        self, actions: List[KeyAction], on_action: Optional[Callable[[KeyAction], None]] = None
+        self,
+        actions: List[KeyAction],
+        on_action: Optional[Callable[[KeyAction], None]] = None,
+        checks: Optional[Dict[int, Callable[[], Awaitable[Optional[_Fix]]]]] = None,
     ) -> None:
-        """Play a timeline on the absolute clock; release held keys on error."""
+        """Play a timeline on the absolute clock.
+
+        Keys are sent without waiting for the page to handle the last; text,
+        the field's reading and the end wait for them. ``checks``, by stroke,
+        run before its keydown once the keys before it are handled; one may
+        give the strokes to play in place of it up to their ``end`` stroke. If
+        the input throws, every key still held is released before the error
+        propagates.
+        """
         start = self._clock.now()
-        held: List[str] = []
+        held: Set[str] = set()
+        sent: List[Tuple["asyncio.Future[None]", Optional[str]]] = []
+        failure: List[BaseException] = []
         insert_text = getattr(self._input, "insert_text", None)
+
+        async def send(coro: Awaitable[None], key: Optional[str] = None) -> None:
+            sent.append((asyncio.ensure_future(coro), key))
+            # Let the send start now, in order; its answer is not waited for.
+            await asyncio.sleep(0)
+
+        def failed() -> None:
+            for task, key in sent:
+                if task.done() and not task.cancelled() and task.exception() is not None:
+                    if key is not None:
+                        held.discard(key)
+                    if not failure:
+                        failure.append(task.exception())  # type: ignore[arg-type]
+            if failure:
+                raise failure[0]
+
+        async def handled() -> None:
+            await asyncio.gather(*(task for task, _ in sent), return_exceptions=True)
+            failed()
+            sent.clear()
+
+        skip_to = -1
         try:
             for a in actions:
+                failed()
+                if a.stroke is not None and a.stroke <= skip_to:
+                    continue
+                check = checks.pop(a.stroke, None) if checks and a.type == "down" and a.stroke is not None else None
+                if check is not None:
+                    # At the time the stroke is due: the reading is part of the pause before it.
+                    due = start + a.at - self._clock.now()
+                    if due > 0:
+                        await self._clock.sleep(due)
+                    began = self._clock.now()
+                    await handled()
+                    fix = await check()
+                    if fix is not None:
+                        # Keys still down go up first; the fix stands for the strokes up to its end.
+                        for key in list(held):
+                            await send(self._input.up(key))
+                        held.clear()
+                        await handled()
+                        await self._play(self._timing.plan(fix.strokes)[0], self._fix_actions())
+                        skip_to = fix.end
+                        last = max(b.at for b in actions if b.stroke is not None and b.stroke <= skip_to)
+                        start = self._clock.now() - last
+                        continue
+                    # The reading took the time it took; the strokes after keep their gaps.
+                    start += self._clock.now() - began
                 wait = start + a.at - self._clock.now()
                 if wait > 0:
                     await self._clock.sleep(wait)
+                failed()
                 if a.type == "down":
-                    await self._input.down(a.key)
-                    held.append(a.key)
+                    held.add(a.key)
+                    await send(self._input.down(a.key), a.key)
                 elif a.type == "up":
-                    await self._input.up(a.key)
-                    if a.key in held:
-                        held.remove(a.key)
-                elif insert_text is not None:
-                    await insert_text(a.key)
+                    if a.key not in held:
+                        continue
+                    held.discard(a.key)
+                    await send(self._input.up(a.key))
                 else:
-                    await self._input.down(a.key)
-                    await self._input.up(a.key)
+                    await handled()
+                    if insert_text is not None:
+                        await insert_text(a.key)
+                    else:
+                        await self._input.down(a.key)
+                        await self._input.up(a.key)
                 if on_action is not None:
                     on_action(a)
+            await handled()
         finally:
-            for key in held:
+            await asyncio.gather(*(task for task, _ in sent), return_exceptions=True)
+            for task, key in sent:
+                if key is not None and task.done() and not task.cancelled() and task.exception() is not None:
+                    held.discard(key)
+            for key in list(held):
                 try:
                     await self._input.up(key)
                 except Exception:
                     pass
+
+    async def press(self, key: str) -> None:
+        """Press a key or chord in Playwright's notation ('Enter', 'Control+a').
+
+        On the typing clock: its keyup is not held back by the page handling
+        its keydown. A key that needs Shift gets it.
+        """
+        parts = key.split("+")
+        # A trailing '+' is the '+' key ('Control++').
+        main = "+" if key.endswith("+") else parts.pop()
+        modifiers = parts[:-2] if key.endswith("+") else parts
+        # A character no US key produces ('é', an emoji) is inserted as typing inserts it.
+        if not modifiers and len(main) == 1 and char_to_stroke(main).insert:
+            await self._play(self._timing.plan([char_to_stroke(main)])[0])
+            return
+        if needs_shift(main) and "Shift" not in modifiers:
+            modifiers.append("Shift")
+        await self._play(self._timing.plan_chord(modifiers, main))
 
     async def delete_all(self, count: int, select_all_modifier: Optional[str] = None) -> None:
         """Delete text.

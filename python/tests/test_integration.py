@@ -12,10 +12,10 @@ import pytest
 from myuri import ClickOptions, Cursor, ScrollOptions, TypeOptions
 from myuri.motion.scroll_model import scroll_model
 from myuri.drivers.base import Driver
-from myuri.page_functions import BOX_JS, FOCUSED_FIELD_JS, HIT_TEST_JS, SCROLL_PLAN_JS, on_selector
+from myuri.page_functions import BOX_JS, FIELD_TEXT_JS, FOCUSED_FIELD_JS, FRAMES_JS, HIT_TEST_JS, SCROLL_PLAN_JS, SETTLE_JS, on_selector
 
 RECT = {"x": 100, "y": 100, "width": 200, "height": 50}
-PLAN_JS, HIT_JS, ELEMENT_BOX_JS = (on_selector(fn) for fn in (SCROLL_PLAN_JS, HIT_TEST_JS, BOX_JS))
+PLAN_JS, HIT_JS, ELEMENT_BOX_JS, ELEMENT_SETTLE_JS = (on_selector(fn) for fn in (SCROLL_PLAN_JS, HIT_TEST_JS, BOX_JS, SETTLE_JS))
 PRESENT_JS = on_selector("() => true")
 
 
@@ -23,8 +23,10 @@ class FakeDriver(Driver):
     def __init__(self, field_text=""):
         self.calls = []
         # Text of the focused field (RECT); Backspace empties it, as it would
-        # once triple-click has selected everything.
-        self.field_text = field_text
+        # once triple-click has selected everything. A character key adds its
+        # character, unless Control or Meta is held.
+        self.field_value = field_text
+        self.held = set()
 
     async def move(self, x, y):
         self.calls.append(("move", x, y))
@@ -35,10 +37,15 @@ class FakeDriver(Driver):
     async def down(self, key):
         self.calls.append(("down", key))
         if key == "Backspace":
-            self.field_text = ""
+            self.field_value = ""
+        elif len(key) == 1 and not self.held & {"Control", "Meta"}:
+            self.field_value += key
+        else:
+            self.held.add(key)
 
     async def up(self, key):
         self.calls.append(("up", key))
+        self.held.discard(key)
 
     async def wheel(self, delta_x, delta_y):
         self.calls.append(("wheel", delta_x, delta_y))
@@ -47,10 +54,12 @@ class FakeDriver(Driver):
         self.calls.append(("press", key))
 
     async def evaluate(self, js, arg=None):
+        if js == FIELD_TEXT_JS:  # the typer's reading
+            return self.field_value
         if js == FOCUSED_FIELD_JS:
             return {
                 "box": dict(RECT),
-                "empty": self.field_text == "",
+                "empty": self.field_value == "",
                 "selection": "all",
                 "lines": 1,
                 "visualLines": 1,
@@ -63,8 +72,11 @@ class FakeDriver(Driver):
             x, y = arg["arg"]["x"], arg["arg"]["y"]
             inside = RECT["x"] <= x <= RECT["x"] + RECT["width"] and RECT["y"] <= y <= RECT["y"] + RECT["height"]
             return None if inside else "<div> intercepts pointer events"
-        if js in (ELEMENT_BOX_JS, PRESENT_JS):
+        if js in (ELEMENT_BOX_JS, PRESENT_JS, ELEMENT_SETTLE_JS):
             return dict(RECT)
+        if js == FRAMES_JS:  # a page drawing at 60 Hz
+            await asyncio.sleep(arg["frames"] / 60)
+            return arg["frames"]
         if "innerWidth" in js:
             return {"width": 1280, "height": 720}
         if "scrollY" in js:
@@ -78,6 +90,7 @@ class FakeDriver(Driver):
             "hoverX": arg["fromX"],
             "hoverY": arg["fromY"],
             "isPage": True,
+            "wheelOnly": False,
             "region": dict(RECT),
             "box": dict(RECT),
             "borders": [0, 0],
@@ -145,7 +158,8 @@ async def test_continues_a_run_when_clicked_again_in_place():
 async def test_type_clicks_then_presses():
     d = FakeDriver()
     cursor = Cursor(d, seed=3, settings={"typing": {"mistake_multiplier": 0}})
-    await cursor.type("hi", "#target")
+    assert (await cursor.type("hi", "#target")).verified
+    assert d.field_value == "hi"
     pressed = [c[1] for c in d.calls if c[0] == "down"]
     assert "h" in pressed and "i" in pressed
     # Every key that went down came back up.
@@ -156,7 +170,8 @@ async def test_type_clicks_then_presses():
 async def test_clear_existing_triple_clicks_without_modifier_keys():
     d = FakeDriver(field_text="Glassdoor")
     cursor = Cursor(d, seed=5, settings={"typing": {"mistake_multiplier": 0}})
-    await cursor.type("hi", "#target", TypeOptions(clear_existing=True))
+    assert (await cursor.type("hi", "#target", TypeOptions(clear_existing=True))).verified
+    assert d.field_value == "hi"
     # The focusing click is click 1; clicks 2 and 3 complete the triple-click.
     assert [c[2] for c in d.calls if c[0] == "click"] == [1, 2, 3]
     assert not [c for c in d.calls if c[0] == "down" and c[1] in ("Control", "Meta")]
@@ -167,7 +182,8 @@ async def test_clear_existing_triple_clicks_without_modifier_keys():
 async def test_clear_existing_skips_an_empty_field():
     d = FakeDriver(field_text="")
     cursor = Cursor(d, seed=5, settings={"typing": {"mistake_multiplier": 0}})
-    await cursor.type("hi", "#target", TypeOptions(clear_existing=True))
+    assert (await cursor.type("hi", "#target", TypeOptions(clear_existing=True))).verified
+    assert d.field_value == "hi"
     assert [c[2] for c in d.calls if c[0] == "click"] == [1]
 
 
@@ -177,7 +193,8 @@ async def test_clear_existing_uses_select_all_modifier_only_when_set():
     cursor = Cursor(
         d, seed=5, settings={"typing": {"mistake_multiplier": 0}}, select_all_modifier="Meta"
     )
-    await cursor.type("hi", "#target", TypeOptions(clear_existing=True))
+    assert (await cursor.type("hi", "#target", TypeOptions(clear_existing=True))).verified
+    assert d.field_value == "hi"
     assert ("down", "Meta") in d.calls
     assert [c[2] for c in d.calls if c[0] == "click"] == [1]
 

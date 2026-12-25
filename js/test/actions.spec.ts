@@ -1,12 +1,14 @@
 import { describe, it, expect } from 'vitest'
-import { Actions, CUT_OFF, Missed, RETRY_MS, WHEEL_SCALE_RANGE, wheelScaleFrom, type Host, type Step } from '../src/actions.js'
-import { FRAME_VIEW_JS, HIT_TEST_JS, type FrameView } from '../src/page-functions.js'
+import { Actions, CUT_OFF, Missed, SCROLL_PASSES, SETTLE_FRAMES, WHEEL_SCALE_RANGE, wheelScaleFrom, type Host, type Step } from '../src/actions.js'
+import { FRAME_VIEW_JS, HIT_TEST_JS, SETTLE_JS, type FrameView, type HitTestArgs } from '../src/page-functions.js'
 import { SCROLL_PLAN_JS, type ScrollPlan } from '../src/scroll-plan.js'
 import { makeRng } from '../src/rng.js'
 
 const box = { x: 100, y: 400, width: 120, height: 40 }
-const inView: ScrollPlan = { inView: true, deltaY: 0, hoverX: 0, hoverY: 0, isPage: true, region: box, box, borders: [0, 0] }
+const inView: ScrollPlan = { inView: true, deltaY: 0, hoverX: 0, hoverY: 0, isPage: true, wheelOnly: false, region: box, box, borders: [0, 0] }
 const below: ScrollPlan = { ...inView, inView: false, deltaY: 900, hoverX: 640, hoverY: 360, region: null }
+
+type Hit = string | null | ((at: HitTestArgs) => string | null)
 
 /**
  * A host on a virtual clock: every call is recorded with the time it was made,
@@ -17,11 +19,17 @@ class FakeHost implements Host<string> {
   t = 0
   calls: unknown[][] = []
   args: unknown[] = []
+  /** Every wait asked of the host's clock, in ms. */
+  sleeps: number[] = []
   constructor(
     readonly plans: (ScrollPlan | null)[] = [inView],
-    readonly hits: (string | null)[] = [null],
+    readonly hits: Hit[] = [null],
     readonly latency = 0,
   ) {}
+  /** Where the page leaves the element once it stops moving: the box of the plan it will measure next. */
+  settled(): ScrollPlan['box'] | null {
+    return this.plans[0]?.box ?? null
+  }
   private next<V>(queue: V[]): V {
     return queue.length > 1 ? (queue.shift() as V) : queue[0]
   }
@@ -54,7 +62,15 @@ class FakeHost implements Host<string> {
   evaluate<A, R>(_target: string, fn: (el: any, arg: A) => R, arg?: A): R {
     this.args.push(arg)
     if (fn === (SCROLL_PLAN_JS as unknown)) return this.next(this.plans) as R
-    if (fn === (HIT_TEST_JS as unknown)) return this.next(this.hits) as R
+    if (fn === (HIT_TEST_JS as unknown)) {
+      const hit = this.next(this.hits)
+      this.calls.push(['hitTest', (arg as HitTestArgs).x, (arg as HitTestArgs).y, this.t])
+      return (typeof hit === 'function' ? hit(arg as HitTestArgs) : hit) as R
+    }
+    if (fn === (SETTLE_JS as unknown)) {
+      this.calls.push(['settle', this.t])
+      return this.settled() as R
+    }
     throw new Error('unexpected page function')
   }
   offset(target: string): [number, number] | null {
@@ -67,10 +83,15 @@ class FakeHost implements Host<string> {
     return this.t
   }
   sleep(ms: number) {
+    this.sleeps.push(ms)
     this.t += ms
   }
   kinds() {
     return this.calls.map((c) => c[0])
+  }
+  /** The input sent, without the page's answers. */
+  inputs() {
+    return this.kinds().filter((k) => k !== 'settle' && k !== 'hitTest')
   }
 }
 
@@ -125,22 +146,74 @@ describe('Actions.click', () => {
     expect(at[2]).toBeLessThanOrEqual(box.y + box.height)
   })
 
-  it("waits for the wheel's scroll to land before it aims", async () => {
-    const landing = [700, 550].map((y) => ({ ...inView, region: { ...box, y }, box: { ...box, y } }))
-    const host = new FakeHost([below, ...landing, inView])
+  it("waits for the wheel's scroll to land, by the page's frames, before it aims", async () => {
+    const host = new FakeHost([below, inView])
     await actions(host).click('#t')
-    expect(host.kinds().filter((k) => k === 'click')).toHaveLength(1)
-    const at = host.calls.filter((c) => c[0] === 'move').at(-1) as number[]
-    expect(at[1]).toBeGreaterThanOrEqual(box.x)
-    expect(at[1]).toBeLessThanOrEqual(box.x + box.width)
-    expect(at[2]).toBeGreaterThanOrEqual(box.y)
-    expect(at[2]).toBeLessThanOrEqual(box.y + box.height)
+    const kinds = host.kinds()
+    const wheel = kinds.lastIndexOf('wheel')
+    const settle = kinds.indexOf('settle')
+    expect(settle).toBeGreaterThan(wheel)
+    expect(kinds.slice(settle).filter((k) => k === 'move').length).toBeGreaterThan(0)
+    // The page is asked to watch the element from where it was, frame by frame; the host's clock is not.
+    expect(host.args).toContainEqual({ ...SETTLE_FRAMES, from: below.box })
+    const landedAt = host.calls[settle][1] as number
+    const lastWheel = host.calls[wheel][3] as number
+    expect(host.t).toBeGreaterThan(landedAt)
+    expect(landedAt).toBe(lastWheel)
   })
 
-  it('tries a miss again after a wait, as Playwright retries an action', async () => {
-    const host = new FakeHost([inView], ['<div> intercepts pointer events', null])
-    await actions(host).click('#t')
-    expect(host.kinds().filter((k) => k === 'click')).toHaveLength(1)
+  it('aims at the part of the target that is on top, not where a caption covers it', async () => {
+    // A caption covers the left half of the target.
+    const covered = (at: HitTestArgs) => (at.x < box.x + box.width / 2 ? '<label> intercepts pointer events' : null)
+    for (let seed = 1; seed <= 20; seed++) {
+      const host = new FakeHost([inView], [covered])
+      await actions(host, seed).click('#t', { attempts: 1 })
+      const moves = host.calls.filter((c) => c[0] === 'move')
+      expect(moves.at(-1)![1]).toBeGreaterThanOrEqual(box.x + box.width / 2)
+      expect(host.kinds()).toContain('click')
+      // The point was checked before the cursor went there.
+      expect(host.kinds().indexOf('hitTest')).toBeLessThan(host.kinds().indexOf('move'))
+    }
+  })
+
+  it('checks the target again just before the press and aims anew when it moved off the pointer', async () => {
+    // On top at the aim, at the cursor, then gone from under it while the hand rested; then on top again.
+    const moved = '<div> intercepts pointer events'
+    const host = new FakeHost([inView], [null, null, moved, null])
+    await actions(host, 4).click('#t')
+    const kinds = host.kinds()
+    expect(kinds.filter((k) => k === 'click')).toHaveLength(1)
+    const firstPressCheck = 2
+    const checks = host.calls.filter((c) => c[0] === 'hitTest')
+    // The press check came after the hand rested on the target, so later than the check at the cursor.
+    expect(checks[firstPressCheck][3]).toBeGreaterThan(checks[1][3] as number)
+    // It missed, so the click waited for the target to settle, looked again, and moved to a new point before pressing.
+    const missAt = kinds.indexOf('hitTest', kinds.indexOf('hitTest', kinds.indexOf('hitTest') + 1) + 1)
+    expect(kinds.indexOf('settle', missAt)).toBeGreaterThan(missAt)
+    expect(kinds.indexOf('move', missAt)).toBeGreaterThan(missAt)
+    expect(kinds.indexOf('click')).toBeGreaterThan(kinds.indexOf('move', missAt))
+  })
+
+  it('tries a miss again once the target settles and a drawn look-again pause, never a fixed wait', async () => {
+    const pauses = new Set<number>()
+    for (let seed = 1; seed <= 5; seed++) {
+      const host = new FakeHost([{ ...inView, region: null }])
+      await expect(actions(host, seed).click('#t', { attempts: 4 })).rejects.toThrow(Missed)
+      expect(host.kinds().filter((k) => k === 'settle')).toHaveLength(3)
+      for (const ms of host.sleeps) pauses.add(ms)
+      for (const ms of host.sleeps) {
+        expect(ms).toBeGreaterThanOrEqual(120)
+        expect(ms).toBeLessThanOrEqual(900)
+      }
+    }
+    expect(pauses.size).toBe(15)
+  })
+
+  it('pauses as the Python package does for a seed', async () => {
+    const host = new FakeHost([{ ...inView, region: null }])
+    await expect(actions(host, 1).click('#t', { attempts: 4 })).rejects.toThrow(Missed)
+    // python/tests/test_actions.py JS_RETRY_PAUSES
+    expect(host.sleeps).toEqual([350, 246, 237])
   })
 
   it('throws the reason once its attempts are spent', async () => {
@@ -153,7 +226,7 @@ describe('Actions.click', () => {
     const host = new FakeHost([inView], ['<div> intercepts pointer events'])
     await expect(actions(host).click('#t', { timeout: 2000 })).rejects.toThrow(Missed)
     expect(host.t).toBeGreaterThanOrEqual(2000)
-    expect(host.t).toBeLessThan(2000 + Math.max(...RETRY_MS) + 1000)
+    expect(host.t).toBeLessThan(2000 + 900 + 1000)
   })
 
   it('does not count an element that is gone as reached', async () => {
@@ -259,13 +332,104 @@ class ScrollingHost extends FakeHost {
     this.scrollY += dy * this.ratio
     this.peak = Math.max(this.peak, this.scrollY)
   }
+  settled() {
+    return { ...box, y: this.top - this.scrollY }
+  }
   evaluate<A, R>(target: string, fn: (el: any, arg: A) => R, arg?: A): R {
     if (fn !== (SCROLL_PLAN_JS as unknown)) return super.evaluate(target, fn, arg)
-    const at = { ...box, y: this.top - this.scrollY }
+    const at = this.settled()
     const deltaY = at.y - 300
     return { ...below, inView: Math.abs(deltaY) < 60, deltaY, box: at, region: at } as R
   }
 }
+
+/** A tall frame that takes most of each gesture: the page moves at most `cap` px a gesture. */
+class AbsorbingHost extends ScrollingHost {
+  private gestureFrom = 0
+  constructor(readonly cap: number, top: number) {
+    super(1, top)
+  }
+  wheel(dx: number, dy: number) {
+    super.wheel(dx, 0)
+    this.scrollY = Math.max(this.gestureFrom - this.cap, Math.min(this.scrollY + dy, this.gestureFrom + this.cap))
+  }
+  settled() {
+    // A gesture ends when its scroll lands.
+    this.gestureFrom = this.scrollY
+    return super.settled()
+  }
+}
+
+/** A list that hides its overflow; `handler` says whether the page scrolls it by its wheel handler. */
+class HiddenListHost extends FakeHost {
+  scrollTop = 0
+  constructor(readonly handler: boolean) {
+    super()
+  }
+  wheel(dx: number, dy: number) {
+    super.wheel(dx, dy)
+    if (this.handler) this.scrollTop = Math.min(this.scrollTop + dy, 180)
+  }
+  settled() {
+    // The 10th of ten 30 px rows in a 120 px list at y 100.
+    return { x: 100, y: 370 - this.scrollTop, width: 200, height: 30 }
+  }
+  evaluate<A, R>(target: string, fn: (el: any, arg: A) => R, arg?: A): R {
+    if (fn !== (SCROLL_PLAN_JS as unknown)) return super.evaluate(target, fn, arg)
+    const at = this.settled()
+    const shown = at.y >= 100 && at.y + at.height <= 220
+    const plan: ScrollPlan = {
+      inView: shown,
+      deltaY: shown ? 0 : at.y - 190,
+      hoverX: 200,
+      hoverY: 160,
+      isPage: false,
+      wheelOnly: true,
+      offset: this.scrollTop,
+      region: shown ? at : null,
+      box: at,
+      borders: [0, 0],
+    }
+    return plan as R
+  }
+}
+
+describe('scroll into view', () => {
+  it('wheels a list that hides its overflow until its 10th row shows, then clicks it', async () => {
+    const host = new HiddenListHost(true)
+    const a = actions(host, 2)
+    await a.click('#o10', { attempts: 1 })
+    expect(host.scrollTop).toBeGreaterThan(0)
+    expect(host.kinds()).toContain('click')
+    // Wheel px a site's handler takes say nothing of the page's wheel.
+    expect(a.wheelScale).toBeNull()
+  })
+
+  it('stops wheeling a list that hides its overflow and has no wheel handler', async () => {
+    const host = new HiddenListHost(false)
+    await expect(actions(host, 2).click('#o10', { attempts: 1 })).rejects.toThrow(/outside of the viewport or covered/)
+    expect(host.kinds().filter((k) => k === 'settle')).toHaveLength(1)
+    expect(host.kinds()).not.toContain('click')
+  })
+
+  it('keeps scrolling while the target comes closer, past the passes that would stop a stuck one', async () => {
+    const host = new AbsorbingHost(400, 2600)
+    const a = actions(host, 5)
+    // Calibrated by an earlier scroll, so each gesture asks for the whole distance.
+    a.wheelScale = 1
+    await a.click('#t', { attempts: 1 })
+    expect(Math.abs(host.scrollY - (host.top - 300))).toBeLessThan(60)
+    expect(host.kinds().filter((k) => k === 'settle').length).toBeGreaterThan(SCROLL_PASSES + 1)
+  })
+
+  it('stops after the passes that bring the target no closer', async () => {
+    const stuck = { ...below, deltaY: 500 }
+    const host = new FakeHost([stuck])
+    await expect(actions(host, 1).click('#t', { attempts: 1 })).rejects.toThrow(Missed)
+    // A first flick probes the wheel; then SCROLL_PASSES passes, of which only the first brought it closer.
+    expect(host.kinds().filter((k) => k === 'settle')).toHaveLength(SCROLL_PASSES + 1)
+  })
+})
 
 describe('wheel calibration', () => {
   it('reads the wheel px a page px takes, clamped and only from a scroll the right way', () => {
@@ -332,6 +496,7 @@ class FramedHost extends FakeHost {
       return { box: { x: 0, y: 0, width: 380, height: 250 }, clip: { x: 0, y: 0, width: 380, height: 150 }, scrolls: true } as R
     }
     if (fn === (HIT_TEST_JS as unknown)) return (this.hit[target] ?? null) as R
+    if (fn === (SETTLE_JS as unknown)) return cut as R
     if (target === '#t') return { ...below, deltaY: 0, box: cut } as R
     if (target === 'inner') return { ...this.innerPlan, box: cut } as R
     return { ...below, deltaY: 30, box: cut } as R
@@ -493,12 +658,14 @@ describe('Actions on a target in frames', () => {
     // Each frame is asked about the point where it is in the frame's own window, outermost first.
     const [x, y] = host.calls.filter((c) => c[0] === 'move').at(-1)!.slice(1, 3) as number[]
     const asked = host.seen.filter(([, fn]) => fn === (HIT_TEST_JS as unknown))
-    expect(asked.map(([t, , arg]) => [t, arg])).toEqual([['outer', { x, y, pressing: false }]])
+    // The aim looked for a point the frames take before the cursor moved; none does, so the check at the cursor misses.
+    expect(asked.map(([t]) => t).every((t) => t === 'outer')).toBe(true)
+    expect(asked.map(([t, , arg]) => [t, arg]).at(-1)).toEqual(['outer', { x, y, pressing: false }])
     host.hit = { inner: 'element is not at the point' }
     host.seen.length = 0
     await expect(actions(host).click('#t', { attempts: 1 })).rejects.toThrow(/element is not at the point/)
     const [x2, y2] = host.calls.filter((c) => c[0] === 'move').at(-1)!.slice(1, 3) as number[]
-    expect(host.seen.filter(([, fn]) => fn === (HIT_TEST_JS as unknown)).map(([t, , arg]) => [t, arg])).toEqual([
+    expect(host.seen.filter(([, fn]) => fn === (HIT_TEST_JS as unknown)).map(([t, , arg]) => [t, arg]).slice(-2)).toEqual([
       ['outer', { x: x2, y: y2, pressing: false }],
       ['inner', { x: x2 - 100, y: y2 - 540, pressing: false }],
     ])
@@ -510,7 +677,8 @@ describe('Actions on a target in frames', () => {
       target === '#t' && fn === (SCROLL_PLAN_JS as unknown) ? { ...inView } : own(target, fn as any, arg)) as typeof host.evaluate)(host.evaluate.bind(host))
     await actions(host).click('#t')
     expect(host.kinds().filter((k) => k === 'click')).toHaveLength(1)
-    expect(host.seen.filter(([, fn]) => fn === (HIT_TEST_JS as unknown)).map(([t]) => t)).toEqual(['outer', 'inner', '#t'])
+    // At the aim, at the cursor and just before the press, each time through every frame to the target.
+    expect(host.seen.filter(([, fn]) => fn === (HIT_TEST_JS as unknown)).map(([t]) => t)).toEqual(['outer', 'inner', '#t', 'outer', 'inner', '#t', 'outer', 'inner', '#t'])
   })
 })
 
@@ -520,7 +688,7 @@ describe('Actions on a target in the page that no wheel brings into view', () =>
     const error = await actions(host).click('#t', { attempts: 2 }).catch((e) => e)
     expect(error).toBeInstanceOf(Missed)
     expect(error.message).toBe('element is outside of the viewport or covered')
-    expect(host.kinds()).toEqual([])
+    expect(host.inputs()).toEqual([])
   })
 })
 
@@ -594,6 +762,36 @@ describe('a scroll that runs into its scroller’s limit', () => {
     const a = actions(host, 3)
     await a.intoView('#t')
     expect(a.wheelScale).toBeCloseTo(1 / 0.94, 1)
+  })
+})
+
+describe('a wheel on a small screen', () => {
+  it('never scrolls a screen in one event: the notches a frame merges past it go in the next frames', async () => {
+    /** A short window: 300 px high. */
+    class ShortHost extends FakeHost {
+      override viewport(): [number, number] {
+        return [1280, 300]
+      }
+    }
+    let merged = 0
+    for (let seed = 0; seed < 30; seed++) {
+      const host = new ShortHost()
+      const a = actions(host, seed, { settings: { scroll: { device: 'mouse' } } })
+      // A page that moves 50 px a notch gets flicks of twice the notches, many of them in one frame.
+      a.wheelScale = 2
+      await a.wheel(0, 3400)
+      const sent = host.calls.filter((c) => c[0] === 'wheel').map((c) => c[2] as number)
+      expect(sent.reduce((s, d) => s + d, 0)).toBe(6800)
+      // In page px, each event moves less than the 300 px screen, by at least a notch.
+      for (const d of sent) expect(d / 2).toBeLessThanOrEqual(300 - 100 / 2)
+      const free = new FakeHost()
+      const b = actions(free, seed, { settings: { scroll: { device: 'mouse' } } })
+      b.wheelScale = 2
+      await b.wheel(0, 3400)
+      merged += free.calls.filter((c) => c[0] === 'wheel' && (c[2] as number) / 2 > 300).length
+    }
+    // Without the limit, some events would scroll more than the screen.
+    expect(merged).toBeGreaterThan(0)
   })
 })
 

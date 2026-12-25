@@ -1,4 +1,4 @@
-import type { Rng } from '../rng.js'
+import { defaultRng, type Rng } from '../rng.js'
 import { gaussian } from '../rng.js'
 
 /**
@@ -54,6 +54,10 @@ const MULTI_GAP_MU = 4.353
 const MULTI_GAP_SD = 0.113
 const MULTI_GAP_MIN_MS = 30
 const MULTI_GAP_MAX_MS = 250
+const RETRY_MU = 5.521 // ln 250
+const RETRY_SD = 0.3
+const RETRY_MIN_MS = 120
+const RETRY_MAX_MS = 900
 
 function lognormal(rng: Rng, mu: number, sd: number, lo: number, hi: number): number {
   return Math.round(Math.max(lo, Math.min(hi, Math.exp(gaussian(rng, mu, sd)))))
@@ -76,6 +80,16 @@ export function multiClickGapMs(rng: Rng): number {
   return lognormal(rng, MULTI_GAP_MU, MULTI_GAP_SD, MULTI_GAP_MIN_MS, MULTI_GAP_MAX_MS)
 }
 
+/**
+ * Milliseconds a person takes to look again after a click that could not
+ * land (the target covered, moving or not yet shown) before aiming anew. Not
+ * fitted from the recordings, which have no missed clicks: a lognormal around
+ * a visual choice reaction (median 250 ms, p10 170, p90 368).
+ */
+export function retryPauseMs(rng: Rng): number {
+  return lognormal(rng, RETRY_MU, RETRY_SD, RETRY_MIN_MS, RETRY_MAX_MS)
+}
+
 /** Milliseconds from pressing to the first move of a drag. */
 export function dragStartMs(rng: Rng): number {
   return lognormal(rng, DRAG_START_MU, DRAG_START_SD, DRAG_START_MIN_MS, DRAG_START_MAX_MS)
@@ -93,4 +107,12 @@ export function dragEndMs(rng: Rng): number {
  */
 export function dragCarrySpeed(rng: Rng): number {
   return Math.max(0.4, Math.min(1.2, Math.exp(gaussian(rng, DRAG_CARRY_MU, DRAG_CARRY_SD))))
+}
+
+/**
+ * A hold for a driver's press when its caller gives none: drawn like the
+ * cursor's (`clickHoldMs`), from the ambient random source, never a fixed time.
+ */
+export function defaultClickHoldMs(clickCount = 1, rng: Rng = defaultRng): number {
+  return clickHoldMs(rng, clickCount > 1)
 }

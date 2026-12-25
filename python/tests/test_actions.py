@@ -1,12 +1,12 @@
 """The smart actions on a fake host with a virtual clock (mirror of ``js/test/actions.spec.ts``)."""
 import pytest
 
-from myuri import RETRY_MS, WHEEL_SCALE_RANGE, Actions, Missed, make_rng
+from myuri import SCROLL_PASSES, SETTLE_FRAMES, WHEEL_SCALE_RANGE, Actions, Missed, make_rng
 from myuri.actions import CUT_OFF, wheel_scale_from
-from myuri.page_functions import FRAME_VIEW_JS, HIT_TEST_JS, SCROLL_PLAN_JS
+from myuri.page_functions import FRAME_VIEW_JS, HIT_TEST_JS, SCROLL_PLAN_JS, SETTLE_JS
 
 BOX = {"x": 100, "y": 400, "width": 120, "height": 40}
-IN_VIEW = {"inView": True, "deltaY": 0, "hoverX": 0, "hoverY": 0, "isPage": True, "region": BOX, "box": BOX, "borders": [0, 0]}
+IN_VIEW = {"inView": True, "deltaY": 0, "hoverX": 0, "hoverY": 0, "isPage": True, "wheelOnly": False, "region": BOX, "box": BOX, "borders": [0, 0]}
 BELOW = {**IN_VIEW, "inView": False, "deltaY": 900, "hoverX": 640, "hoverY": 360, "region": None}
 
 
@@ -19,7 +19,14 @@ class FakeHost:
         self.t = 0.0
         self.calls = []
         self.args = []
+        # Every wait asked of the host's clock, in ms.
+        self.sleeps = []
         self.plans, self.hits, self.latency = list(plans), list(hits), latency
+
+    def settled(self):
+        """Where the page leaves the element once it stops moving: the box of the plan it will measure next."""
+        plan = self.plans[0]
+        return None if plan is None else dict(plan["box"])
 
     @staticmethod
     def _next(queue):
@@ -57,7 +64,12 @@ class FakeHost:
             plan = self._next(self.plans)
             return None if plan is None else {k: dict(v) if isinstance(v, dict) else v for k, v in plan.items()}
         if fn == HIT_TEST_JS:
-            return self._next(self.hits)
+            hit = self._next(self.hits)
+            self.calls.append(("hit_test", arg["x"], arg["y"], self.t))
+            return hit(arg) if callable(hit) else hit
+        if fn == SETTLE_JS:
+            self.calls.append(("settle", self.t))
+            return self.settled()
         raise AssertionError("unexpected page function")
 
     def offset(self, target):
@@ -70,10 +82,19 @@ class FakeHost:
         return self.t
 
     def sleep(self, ms):
+        self.sleeps.append(ms)
         self.t += ms
 
     def kinds(self):
         return [c[0] for c in self.calls]
+
+    def inputs(self):
+        """The input sent, without the page's answers."""
+        return [k for k in self.kinds() if k not in ("settle", "hit_test")]
+
+
+# The look-again pauses js/test/actions.spec.ts draws for seed 1.
+JS_RETRY_PAUSES = [350, 246, 237]
 
 
 def actions(host, seed=1, **options):
@@ -139,22 +160,70 @@ def test_click_wheels_into_view_then_moves_onto_it_and_clicks_once():
     assert BOX["y"] <= y <= BOX["y"] + BOX["height"]
 
 
-def test_click_waits_for_the_wheels_scroll_to_land_before_it_aims():
-    landing = [{**IN_VIEW, "region": {**BOX, "y": y}, "box": {**BOX, "y": y}} for y in (700, 550)]
-    host = FakeHost(plans=[BELOW, *landing, IN_VIEW])
+def test_click_waits_for_the_wheels_scroll_to_land_by_the_pages_frames_before_it_aims():
+    host = FakeHost(plans=[BELOW, IN_VIEW])
     a = actions(host)
     a.run(a.click("#t"))
-    assert host.kinds().count("click") == 1
-    _, x, y, _ = [c for c in host.calls if c[0] == "move"][-1]
-    assert BOX["x"] <= x <= BOX["x"] + BOX["width"]
-    assert BOX["y"] <= y <= BOX["y"] + BOX["height"]
+    kinds = host.kinds()
+    wheel = len(kinds) - 1 - kinds[::-1].index("wheel")
+    settle = kinds.index("settle")
+    assert settle > wheel
+    assert "move" in kinds[settle:]
+    # The page is asked to watch the element from where it was, frame by frame; the host's clock is not.
+    assert {**SETTLE_FRAMES, "from": BELOW["box"]} in host.args
+    assert host.calls[settle][1] == host.calls[wheel][3]
 
 
-def test_click_tries_a_miss_again_after_a_wait():
-    host = FakeHost(hits=["<div> intercepts pointer events", None])
-    a = actions(host)
+def test_click_aims_at_the_part_of_the_target_that_is_on_top_not_where_a_caption_covers_it():
+    def covered(at):
+        return "<label> intercepts pointer events" if at["x"] < BOX["x"] + BOX["width"] / 2 else None
+
+    for seed in range(1, 21):
+        host = FakeHost(hits=[covered])
+        a = actions(host, seed)
+        a.run(a.click("#t", attempts=1))
+        moves = [c for c in host.calls if c[0] == "move"]
+        assert moves[-1][1] >= BOX["x"] + BOX["width"] / 2
+        assert "click" in host.kinds()
+        # The point was checked before the cursor went there.
+        assert host.kinds().index("hit_test") < host.kinds().index("move")
+
+
+def test_click_checks_the_target_again_just_before_the_press_and_aims_anew_when_it_moved_off_the_pointer():
+    # On top at the aim, at the cursor, then gone from under it while the hand rested; then on top again.
+    host = FakeHost(hits=[None, None, "<div> intercepts pointer events", None])
+    a = actions(host, 4)
     a.run(a.click("#t"))
-    assert host.kinds().count("click") == 1
+    kinds = host.kinds()
+    assert kinds.count("click") == 1
+    checks = [c for c in host.calls if c[0] == "hit_test"]
+    # The press check came after the hand rested on the target, so later than the check at the cursor.
+    assert checks[2][3] > checks[1][3]
+    miss_at = [i for i, k in enumerate(kinds) if k == "hit_test"][2]
+    assert kinds.index("settle", miss_at) > miss_at
+    assert kinds.index("move", miss_at) > miss_at
+    assert kinds.index("click") > kinds.index("move", miss_at)
+
+
+def test_click_tries_a_miss_again_once_the_target_settles_and_a_drawn_pause_never_a_fixed_wait():
+    pauses = set()
+    for seed in range(1, 6):
+        host = FakeHost(plans=[{**IN_VIEW, "region": None}])
+        a = actions(host, seed)
+        with pytest.raises(Missed):
+            a.run(a.click("#t", attempts=4))
+        assert host.kinds().count("settle") == 3
+        pauses.update(host.sleeps)
+        assert all(120 <= ms <= 900 for ms in host.sleeps)
+    assert len(pauses) == 15
+
+
+def test_click_pauses_like_the_js_package_for_a_seed():
+    host = FakeHost(plans=[{**IN_VIEW, "region": None}])
+    a = actions(host, 1)
+    with pytest.raises(Missed):
+        a.run(a.click("#t", attempts=4))
+    assert host.sleeps == JS_RETRY_PAUSES
 
 
 def test_click_raises_the_reason_once_its_attempts_are_spent():
@@ -170,7 +239,7 @@ def test_click_stops_trying_at_the_timeout():
     a = actions(host)
     with pytest.raises(Missed):
         a.run(a.click("#t", timeout=2000))
-    assert 2000 <= host.t < 2000 + max(RETRY_MS) + 1000
+    assert 2000 <= host.t < 2000 + 900 + 1000
 
 
 def test_click_does_not_count_an_element_that_is_gone_as_reached():
@@ -274,12 +343,97 @@ class ScrollingHost(FakeHost):
         self.scroll_y += dy * self.ratio
         self.peak = max(self.peak, self.scroll_y)
 
+    def settled(self):
+        return {**BOX, "y": self.top - self.scroll_y}
+
     def evaluate(self, target, fn, arg):
         if fn != SCROLL_PLAN_JS:
             return super().evaluate(target, fn, arg)
-        at = {**BOX, "y": self.top - self.scroll_y}
+        at = self.settled()
         delta_y = at["y"] - 300
         return {**BELOW, "inView": abs(delta_y) < 60, "deltaY": delta_y, "box": at, "region": dict(at)}
+
+
+class AbsorbingHost(ScrollingHost):
+    """A tall frame that takes most of each gesture: the page moves at most ``cap`` px a gesture."""
+
+    def __init__(self, cap, top):
+        super().__init__(1, top)
+        self.cap, self.gesture_from = cap, 0.0
+
+    def wheel(self, dx, dy):
+        FakeHost.wheel(self, dx, dy)
+        self.scroll_y = max(self.gesture_from - self.cap, min(self.scroll_y + dy, self.gesture_from + self.cap))
+
+    def settled(self):
+        # A gesture ends when its scroll lands.
+        self.gesture_from = self.scroll_y
+        return super().settled()
+
+
+class HiddenListHost(FakeHost):
+    """A list that hides its overflow; ``handler`` says whether the page scrolls it by its wheel handler."""
+
+    def __init__(self, handler):
+        super().__init__()
+        self.handler, self.scroll_top = handler, 0.0
+
+    def wheel(self, dx, dy):
+        super().wheel(dx, dy)
+        if self.handler:
+            self.scroll_top = min(self.scroll_top + dy, 180)
+
+    def settled(self):
+        # The 10th of ten 30 px rows in a 120 px list at y 100.
+        return {"x": 100, "y": 370 - self.scroll_top, "width": 200, "height": 30}
+
+    def evaluate(self, target, fn, arg):
+        if fn != SCROLL_PLAN_JS:
+            return super().evaluate(target, fn, arg)
+        at = self.settled()
+        shown = at["y"] >= 100 and at["y"] + at["height"] <= 220
+        return {
+            "inView": shown, "deltaY": 0 if shown else at["y"] - 190, "hoverX": 200, "hoverY": 160,
+            "isPage": False, "wheelOnly": True, "offset": self.scroll_top, "region": dict(at) if shown else None, "box": at, "borders": [0, 0],
+        }
+
+
+def test_wheels_a_list_that_hides_its_overflow_until_its_10th_row_shows_then_clicks_it():
+    host = HiddenListHost(True)
+    a = actions(host, 2)
+    a.run(a.click("#o10", attempts=1))
+    assert host.scroll_top > 0
+    assert "click" in host.kinds()
+    # Wheel px a site's handler takes say nothing of the page's wheel.
+    assert a.wheel_scale is None
+
+
+def test_stops_wheeling_a_list_that_hides_its_overflow_and_has_no_wheel_handler():
+    host = HiddenListHost(False)
+    a = actions(host, 2)
+    with pytest.raises(Missed, match="outside of the viewport or covered"):
+        a.run(a.click("#o10", attempts=1))
+    assert host.kinds().count("settle") == 1
+    assert "click" not in host.kinds()
+
+
+def test_keeps_scrolling_while_the_target_comes_closer_past_the_passes_that_would_stop_a_stuck_one():
+    host = AbsorbingHost(400, 2600)
+    a = actions(host, 5)
+    # Calibrated by an earlier scroll, so each gesture asks for the whole distance.
+    a.wheel_scale = 1
+    a.run(a.click("#t", attempts=1))
+    assert abs(host.scroll_y - (host.top - 300)) < 60
+    assert host.kinds().count("settle") > SCROLL_PASSES + 1
+
+
+def test_stops_after_the_passes_that_bring_the_target_no_closer():
+    host = FakeHost(plans=[{**BELOW, "deltaY": 500}])
+    a = actions(host, 1)
+    with pytest.raises(Missed):
+        a.run(a.click("#t", attempts=1))
+    # A first flick probes the wheel; then SCROLL_PASSES passes, of which only the first brought it closer.
+    assert host.kinds().count("settle") == SCROLL_PASSES + 1
 
 
 def test_wheel_scale_from_reads_the_wheel_px_a_page_px_takes():
@@ -355,6 +509,8 @@ class FramedHost(FakeHost):
             return {k: dict(v) if isinstance(v, dict) else v for k, v in self.views[target].items()}
         if fn == HIT_TEST_JS:
             return self.hit.get(target)
+        if fn == SETTLE_JS:
+            return dict(CUT)
         return {**self.plan[target], "region": dict(BOX) if self.plan[target]["region"] else None, "box": dict(CUT)}
 
     def asked(self, fn, target=None):
@@ -507,13 +663,15 @@ def test_misses_where_a_frame_around_the_target_does_not_take_the_press():
     assert "click" not in host.kinds()
     # Each frame is asked about the point where it is in the frame's own window, outermost first.
     _, x, y, _ = [c for c in host.calls if c[0] == "move"][-1]
-    assert host.asked(HIT_TEST_JS) == [("outer", {"x": x, "y": y, "pressing": False})]
+    # The aim looked for a point the frames take before the cursor moved; none does, so the check at the cursor misses.
+    assert all(t == "outer" for t, _ in host.asked(HIT_TEST_JS))
+    assert host.asked(HIT_TEST_JS)[-1] == ("outer", {"x": x, "y": y, "pressing": False})
     host.hit = {"inner": "element is not at the point"}
     host.seen.clear()
     with pytest.raises(Missed, match="element is not at the point"):
         a.run(a.click("#t", attempts=1))
     _, x, y, _ = [c for c in host.calls if c[0] == "move"][-1]
-    assert host.asked(HIT_TEST_JS) == [
+    assert host.asked(HIT_TEST_JS)[-2:] == [
         ("outer", {"x": x, "y": y, "pressing": False}),
         ("inner", {"x": x - 100, "y": y - 540, "pressing": False}),
     ]
@@ -525,7 +683,8 @@ def test_presses_once_every_frame_and_the_target_take_the_point():
     a = actions(host)
     a.run(a.click("#t"))
     assert host.kinds().count("click") == 1
-    assert [t for t, _ in host.asked(HIT_TEST_JS)] == ["outer", "inner", "#t"]
+    # At the aim, at the cursor and just before the press, each time through every frame to the target.
+    assert [t for t, _ in host.asked(HIT_TEST_JS)] == ["outer", "inner", "#t"] * 3
 
 
 def test_misses_a_target_in_the_page_that_no_wheel_brings_into_view_with_no_input_sent():
@@ -534,7 +693,7 @@ def test_misses_a_target_in_the_page_that_no_wheel_brings_into_view_with_no_inpu
     a = actions(host)
     with pytest.raises(Missed, match="^element is outside of the viewport or covered$"):
         a.run(a.click("#t", attempts=2))
-    assert host.kinds() == []
+    assert host.inputs() == []
 
 
 class EndingHost(ScrollingHost):
@@ -630,3 +789,28 @@ def test_comes_back_from_that_scale_in_a_scroller_it_throws_from_limit_to_limit(
         a.scroll_passes = 8
         a.run(a.into_view("#t"))
         assert abs(host.scroll_y - (host.top - 300)) < 60
+
+
+def test_a_wheel_on_a_small_screen_never_scrolls_a_screen_in_one_event():
+    class ShortHost(FakeHost):
+        """A short window: 300 px high."""
+
+        def viewport(self):
+            return (1280, 300)
+
+    def wheel_events(host, seed):
+        a = actions(host, seed, settings={"scroll": {"device": "mouse"}})
+        # A page that moves 50 px a notch gets flicks of twice the notches, many of them in one frame.
+        a.wheel_scale = 2
+        a.run(a.wheel(0, 3400))
+        return [c[2] for c in host.calls if c[0] == "wheel"]
+
+    merged = 0
+    for seed in range(30):
+        sent = wheel_events(ShortHost(), seed)
+        assert sum(sent) == 6800
+        # In page px, each event moves less than the 300 px screen, by at least a notch.
+        assert all(d / 2 <= 300 - 100 / 2 for d in sent)
+        merged += sum(1 for d in wheel_events(FakeHost(), seed) if d / 2 > 300)
+    # Without the limit, some events would scroll more than the screen.
+    assert merged > 0

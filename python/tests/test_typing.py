@@ -1,4 +1,5 @@
 """Typing-engine tests mirroring the TypeScript suite (js/test/typing.spec.ts)."""
+import asyncio
 import json
 import statistics
 
@@ -16,7 +17,8 @@ from myuri.typing_engine.timing import (
     needs_shift,
     strokes_for_text,
 )
-from myuri.typing_engine.typer import HumanTyper
+from myuri.typing_engine.field_check import field_holds, repair_of
+from myuri.typing_engine.typer import HumanTyper, TypingMismatch
 
 PARAGRAPH = (
     "Hello Sarah, thanks for getting back to me so quickly. I have attached the "
@@ -370,3 +372,329 @@ async def test_cursor_type_completes_accented_text_on_strict_keyboard():
     )
     await cursor.type("josé@example.com")
     assert driver.text == "josé@example.com"
+
+
+class RepeatingField:
+    """A text field in a browser that repeats the last key pressed while it is held.
+
+    Past 500 ms, every 31.25 ms (Camoucat's Windows timing), on a virtual clock.
+    ``stall_at(n, key)`` is how long the host stalls right after sending the nth
+    keydown (Shift not counted), before anything else.
+    """
+
+    def __init__(self, clock, stall_at=lambda n, key: 0):
+        self.clock = clock
+        self.stall_at = stall_at
+        self.value = ""
+        self.downs = 0
+        self.repeated = 0
+        self.log = []
+        self._last = None
+
+    def _type_key(self, key):
+        if key == "Backspace":
+            self.value = self.value[:-1]
+        elif key == "Enter":
+            self.value += "\n"
+        elif len(key) == 1:
+            self.value += key
+
+    def _stop_repeat(self):
+        if self._last is None:
+            return
+        key, at = self._last
+        held = self.clock.t - at
+        repeats = int((held - 500) // 31.25) + 1 if held > 500 else 0
+        for _ in range(repeats):
+            self._type_key(key)
+        self.repeated += repeats
+        self._last = None
+
+    async def down(self, key):
+        if key == "Shift":
+            return
+        self.log.append(key)
+        self._stop_repeat()
+        self._type_key(key)
+        self._last = (key, self.clock.t)
+        self.downs += 1
+        self.clock.t += self.stall_at(self.downs, key)
+
+    async def up(self, key):
+        if self._last is not None and self._last[0] == key:
+            self._stop_repeat()
+
+    async def insert_text(self, text):
+        self.value += text
+
+    async def text(self):
+        return self.value
+
+
+STALL_TEXT = "Synthetic answer 7.6"
+
+
+def test_stall_between_keydown_and_keyup_leaves_exactly_the_text():
+    for n in (1, 3, 9, 15):
+        clock = VirtualClock()
+        # A 588 ms stall after the nth keydown, as a blocked event loop can hold a key.
+        field = RepeatingField(clock, lambda i, key, n=n: 588 if i == n else 0)
+        chars = []
+        typer = HumanTyper(field, mistake_multiplier=0, rng=make_rng(4), clock=clock, on_character=lambda c, _ms: chars.append(c))
+        asyncio.run(typer.type(STALL_TEXT))
+        assert field.repeated > 0, f"stall at key {n}"
+        assert field.value == STALL_TEXT
+        # The characters retyped by the fix are reported as typed too.
+        assert "".join(chars) == STALL_TEXT + STALL_TEXT[n:]
+
+
+def test_stall_before_a_correction_corrects_from_the_field_not_a_count():
+    corrected = 0
+    for seed in range(40):
+        probe = RepeatingField(VirtualClock())
+        asyncio.run(HumanTyper(probe, mistake_multiplier=3, rng=make_rng(seed), clock=VirtualClock()).type(STALL_TEXT))
+        if "Backspace" not in probe.log or probe.log.index("Backspace") < 1:
+            continue
+        first = probe.log.index("Backspace")
+        clock = VirtualClock()
+        field = RepeatingField(clock, lambda i, key, first=first: 588 if i == first else 0)
+        asyncio.run(HumanTyper(field, mistake_multiplier=3, rng=make_rng(seed), clock=clock).type(STALL_TEXT))
+        assert field.repeated > 0, f"seed {seed}"
+        assert field.value == STALL_TEXT, f"seed {seed}"
+        corrected += 1
+    assert corrected > 5
+
+
+def test_keyup_is_sent_on_the_typing_clock_not_once_the_page_handled_the_keydown():
+    import time
+
+    sent = []
+    busy = asyncio.Lock()
+
+    def handler(op):
+        async def send(key):
+            sent.append((op, key, time.monotonic() * 1000))
+            # A busy page: each key takes 400 ms to handle, one after another; a send is answered once it is handled.
+            async with busy:
+                await asyncio.sleep(0.4)
+        return send
+
+    class Busy:
+        down = staticmethod(handler("down"))
+        up = staticmethod(handler("up"))
+
+    asyncio.run(HumanTyper(Busy(), mistake_multiplier=0, rng=make_rng(2)).type("B3"))
+    downs = {}
+    for op, key, at in sent:
+        if op == "down":
+            downs[key] = at
+        else:
+            assert at - downs[key] < 300, key
+
+
+def test_a_field_that_shows_its_text_in_capitals_is_left_alone():
+    clock = VirtualClock()
+
+    class Capitals(RepeatingField):
+        async def text(self):
+            return self.value.upper()
+
+    field = Capitals(clock)
+    result = asyncio.run(HumanTyper(field, mistake_multiplier=3, rng=make_rng(7), clock=clock).type("abc def"))
+    assert field.value == "abc def"
+    assert result.verified
+
+
+class DroppingField:
+    """A field that loses the nth keydown (Shift not counted), as a page busy with another key can."""
+
+    def __init__(self, lose):
+        self.lose = lose
+        self.value = ""
+        self.downs = 0
+
+    async def down(self, key):
+        if key == "Shift":
+            return
+        self.downs += 1
+        if self.downs == self.lose:
+            return
+        if key == "Backspace":
+            self.value = self.value[:-1]
+        elif len(key) == 1:
+            self.value += key
+
+    async def up(self, key):
+        pass
+
+    async def text(self):
+        return self.value
+
+
+class MaskedField:
+    """A field whose page keeps only digits and shows them through ``mask`` (``#`` a digit); may lose the nth keydown."""
+
+    def __init__(self, mask, lose=0):
+        self.mask = mask
+        self.lose = lose
+        self.digits = ""
+        self.downs = 0
+
+    def shown(self):
+        out, d = "", 0
+        for c in self.mask:
+            if d == len(self.digits):
+                break
+            if c == "#":
+                out += self.digits[d]
+                d += 1
+            else:
+                out += c
+        return out
+
+    async def down(self, key):
+        if key == "Shift":
+            return
+        self.downs += 1
+        if self.downs == self.lose:
+            return
+        if key == "Backspace":
+            self.digits = self.digits[:-1]
+        elif key.isdigit() and len(self.digits) < self.mask.count("#"):
+            self.digits += key
+
+    async def up(self, key):
+        pass
+
+    async def text(self):
+        return self.shown()
+
+
+def test_a_key_the_page_lost_is_retyped():
+    for lose in (2, 7, 12, 19):
+        field = DroppingField(lose)
+        result = asyncio.run(HumanTyper(field, mistake_multiplier=0, rng=make_rng(4), clock=VirtualClock()).type(STALL_TEXT))
+        assert field.value == STALL_TEXT, f"lost key {lose}"
+        assert result.verified
+
+
+def test_a_phone_mask_formatting_is_the_text_and_a_lost_digit_is_retyped():
+    clean = MaskedField("(###) ###-####")
+    asyncio.run(HumanTyper(clean, mistake_multiplier=0, rng=make_rng(5), clock=VirtualClock()).type("5551234567"))
+    assert clean.shown() == "(555) 123-4567"
+    lossy = MaskedField("(###) ###-####", 6)
+    result = asyncio.run(HumanTyper(lossy, mistake_multiplier=0, rng=make_rng(5), clock=VirtualClock()).type("5551234567"))
+    assert lossy.shown() == "(555) 123-4567"
+    assert result.verified
+
+
+def test_a_date_mask_formatting_is_the_text_with_or_without_its_slashes():
+    for text in ("12252026", "12/25/2026"):
+        lossy = MaskedField("##/##/####", 3)
+        asyncio.run(HumanTyper(lossy, mistake_multiplier=0, rng=make_rng(6), clock=VirtualClock()).type(text))
+        assert lossy.shown() == "12/25/2026", text
+
+
+def test_an_unread_field_is_reported_and_one_the_page_keeps_changing_raises():
+    class Unread(DroppingField):
+        async def text(self):
+            return None
+
+    result = asyncio.run(HumanTyper(Unread(0), mistake_multiplier=0, rng=make_rng(1), clock=VirtualClock()).type("abc"))
+    assert not result.verified
+    assert "no text field has the focus" in result.reason
+
+    class Stuck(DroppingField):
+        async def text(self):
+            return "zzz"
+
+    with pytest.raises(TypingMismatch):
+        asyncio.run(HumanTyper(Stuck(0), mistake_multiplier=0, rng=make_rng(1), clock=VirtualClock()).type("abc"))
+
+
+def test_field_holds_compares_with_the_text_as_the_page_formats_it():
+    for a, w in [("(555) 123-4567", "5551234567"), ("5551234567", "555-123-4567"), ("12/25/2026", "12252026"), ("ABC DEF", "abc def"), ("(555) 123-", "555123"), ("$1,250", "1250"), ("+1 (555) 123-4567", "15551234567")]:
+        assert field_holds(a, w), (a, w)
+    # An emoji or other symbol is typed, not the page's formatting.
+    symbols = [("ok", "ok 😀😁"), ("ok 😀", "ok"), ("hi", "hi ©"), ("hi^", "hi")]
+    for a, w in [("Synnnnnthetic", "Synthetic"), ("Syntetic", "Synthetic"), ("(555) 123-456", "5551234567"), ("1225/2026", "12/25/2026"), ("abc", "Abc"), ("ab", "a b"), ("abcx", "abc"), *symbols]:
+        assert not field_holds(a, w), (a, w)
+    assert repair_of("Synnnnnthetic", "Synthetic") == (10, "thetic")
+    assert repair_of("(555) 1233-4567", "5551234567") == (6, "4567")
+    assert repair_of("(555) 123-456", "5551234567") == (0, "7")
+
+class _BusyDriver(Driver):
+    """A busy page: each key is answered once the page has handled it, one after another."""
+
+    def __init__(self):
+        self.sent = []
+        self._page = asyncio.Lock()
+
+    async def _handle(self, op, key):
+        self.sent.append(f"{op}:{key}")
+        async with self._page:
+            await asyncio.sleep(0.3)
+
+    async def move(self, x, y):
+        pass
+
+    async def click(self, button="left"):
+        pass
+
+    async def down(self, key):
+        await self._handle("down", key)
+
+    async def up(self, key):
+        await self._handle("up", key)
+
+    async def wheel(self, delta_x, delta_y):
+        pass
+
+    async def press(self, key, delay=None):
+        raise AssertionError("a key goes through down/up")
+
+    async def evaluate(self, js, arg=None):
+        return None
+
+
+@pytest.mark.asyncio
+async def test_cursor_key_sends_the_keyup_on_the_typing_clock_not_once_the_page_handled_the_keydown():
+    import time
+
+    driver = _BusyDriver()
+    cursor = Cursor(driver, seed=5)
+    start = time.monotonic()
+    pressing = asyncio.ensure_future(cursor.key("Control+a"))
+    # Every key is sent within the chord's own timing (well under the 4 x 300 ms the page takes to answer).
+    await asyncio.sleep(0.6)
+    ups_sent_by = sum(s.startswith("up:") for s in driver.sent)
+    await pressing
+    assert driver.sent[:2] == ["down:Control", "down:a"]
+    assert sorted(driver.sent[2:]) == ["up:Control", "up:a"]
+    assert ups_sent_by == 2
+    assert time.monotonic() - start > 1.1
+
+
+def test_press_inserts_a_key_no_us_key_produces():
+    class Recorder:
+        def __init__(self):
+            self.sent = []
+
+        async def down(self, key):
+            self.sent.append(f"down:{key}")
+
+        async def up(self, key):
+            self.sent.append(f"up:{key}")
+
+        async def insert_text(self, text):
+            self.sent.append(f"insert:{text}")
+
+    rec = Recorder()
+    typer = HumanTyper(rec, rng=make_rng(2), clock=VirtualClock())
+
+    async def both():
+        await typer.press("é")
+        await typer.press("😀")
+
+    asyncio.run(both())
+    assert rec.sent == ["insert:é", "insert:😀"]

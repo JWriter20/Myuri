@@ -103,3 +103,40 @@ def test_matches_typescript():
     b = [[e.delta_time, e.delta_y] for e in generate_wheel_path(-900, make_rng(7), style="macos")]
     assert a == GOLDEN["notched"]
     assert b == GOLDEN["macos"]
+
+
+def test_notched_max_delta_spreads_merged_notches_over_the_next_frames():
+    # Big flicks land many notches in one 60 Hz frame; a 300 px screen takes at most 2 a notch event.
+    merged = 0
+    for seed in range(60):
+        free = generate_wheel_path(6800, make_rng(seed), stroke_scale=2)
+        ev = generate_wheel_path(6800, make_rng(seed), stroke_scale=2, max_delta=300 - 100)
+        merged += sum(1 for e in free if abs(e.delta_y) > 200)
+        assert sum(e.delta_y for e in ev) == sum(e.delta_y for e in free)
+        assert all(abs(e.delta_y) <= 200 for e in ev)
+        # Spread over frames, a frame or more apart: no event is sent sooner after another.
+        assert all(e.delta_time >= 16 for e in ev)
+        assert sum(e.delta_time for e in ev) >= sum(e.delta_time for e in free)
+    assert merged > 20
+    # A limit no frame reaches changes nothing, and one smaller than a notch still sends whole notches.
+    assert generate_wheel_path(6800, make_rng(3), max_delta=1e6) == generate_wheel_path(6800, make_rng(3))
+    assert all(e.delta_y == -100 for e in generate_wheel_path(-900, make_rng(3), max_delta=40))
+
+
+def test_macos_max_delta_leaves_the_lines_past_it_for_later():
+    for seed in range(30):
+        ev = generate_wheel_path(-4000, make_rng(seed), style="macos", max_delta=100)
+        assert sum(e.delta_y for e in ev) == -250 * 16
+        assert all(abs(e.delta_y) <= 6 * 16 for e in ev)
+
+
+# Printed by js generateWheelPath(3000, makeRng(11), { strokeScale: 2, maxDelta: 200 }) and
+# generateWheelPath(-1500, makeRng(7), { style: 'macos', maxDelta: 100 }).
+CAPPED_GOLDEN = json.loads('{"notched":[[17,200],[16,200],[17,200],[17,200],[16,200],[84,100],[16,200],[17,200],[17,200],[216,200],[17,200],[17,200],[16,200],[17,200],[17,100],[33,100],[94,100]],"macos":[[88,-16],[20,-16],[20,-48],[20,-64],[20,-96],[20,-96],[20,-96],[40,-96],[20,-96],[20,-96],[271,-96],[20,-16],[20,-48],[20,-96],[20,-96],[20,-96],[40,-96],[20,-96],[20,-96],[97,-48]]}')
+
+
+def test_max_delta_matches_typescript():
+    a = [[e.delta_time, e.delta_y] for e in generate_wheel_path(3000, make_rng(11), stroke_scale=2, max_delta=200)]
+    b = [[e.delta_time, e.delta_y] for e in generate_wheel_path(-1500, make_rng(7), style="macos", max_delta=100)]
+    assert a == CAPPED_GOLDEN["notched"]
+    assert b == CAPPED_GOLDEN["macos"]

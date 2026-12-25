@@ -56,7 +56,7 @@ class Driver(ABC):
         click's place in a multi-click (2 and 3 continue a double/triple click,
         which browsers use to select a word/line). ``hold_ms`` is how long to
         hold the button; the cursor draws one per click from recorded people.
-        A driver that ignores it holds for its own fixed time."""
+        Without one, a driver draws its own (``default_click_hold_ms``)."""
 
     @abstractmethod
     async def down(self, key: str) -> None: ...
@@ -79,6 +79,17 @@ class Driver(ABC):
     # ---- optional (default implementations) ----
     def is_closed(self) -> bool:
         return False
+
+    async def field_text(self) -> Optional[str]:
+        """The focused text field's text, or None when none can be read (``FIELD_TEXT_JS``).
+
+        Read from the page's document, so a field in a frame of another origin
+        is not read; the Playwright driver reads it in that frame.
+        """
+        from ..page_functions import FIELD_TEXT_JS
+
+        text = await self.evaluate(FIELD_TEXT_JS, None)
+        return text if isinstance(text, str) else None
 
     async def set_clipboard(self, text: str) -> None:
         await self.evaluate(_SET_CLIPBOARD_JS, text)
@@ -166,6 +177,12 @@ class _FunctionDriver(Driver):
         else:
             await super().set_clipboard(text)
 
+    async def field_text(self) -> Optional[str]:
+        fn = self._fns.get("field_text")
+        if fn is not None:
+            return await fn()
+        return await super().field_text()
+
     async def insert_text(self, text: str) -> None:
         fn = self._fns.get("insert_text")
         if fn:
@@ -205,13 +222,15 @@ def define_driver(
     is_closed: Optional[Callable[[], bool]] = None,
     set_clipboard: Optional[AsyncFn] = None,
     insert_text: Optional[AsyncFn] = None,
+    field_text: Optional[AsyncFn] = None,
     dispose: Optional[AsyncFn] = None,
     mouse_down: Optional[AsyncFn] = None,
     mouse_up: Optional[AsyncFn] = None,
     os: Optional[str] = None,
 ) -> Driver:
     """Assemble a :class:`Driver` from callables. Only the input primitives and
-    ``evaluate`` are required; the rest get sensible defaults. ``os`` is
+    ``evaluate`` are required; the rest get sensible defaults (``field_text``:
+    :meth:`Driver.field_text`, which reads the page's document). ``os`` is
     :attr:`Driver.os`."""
     driver = _FunctionDriver(
         move=move,
@@ -224,6 +243,7 @@ def define_driver(
         is_closed=is_closed,
         set_clipboard=set_clipboard,
         insert_text=insert_text,
+        field_text=field_text,
         dispose=dispose,
         mouse_down=mouse_down,
         mouse_up=mouse_up,

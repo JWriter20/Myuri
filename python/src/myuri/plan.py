@@ -208,19 +208,22 @@ class WheelSpec:
     speed_factor: float
     # Wheel px a page px takes, as Actions learns it: sizes a flick's notches (see generate_wheel_path).
     stroke_scale: float = 1.0
+    # The most wheel px one mouse event may carry, (across, down): a screen
+    # less a notch, so no event scrolls a whole screen. None: no limit.
+    max_delta: Optional[Tuple[float, float]] = None
 
 
 # Chromium ignores very small wheel deltas, so a trackpad's are sent in batches of at least this many px.
 _MIN_TRACKPAD_DELTA = 8
 
 
-def wheel_with(distance: float, rng: Rng, spec: WheelSpec) -> Tuple[List[Tuple[float, float]], float, float]:
+def wheel_with(distance: float, rng: Rng, spec: WheelSpec, max_delta: Optional[float] = None) -> Tuple[List[Tuple[float, float]], float, float]:
     """One wheel gesture of ``distance`` px as ``(events, end, total)``: events
     are ``(at ms, delta px)``, notches for a mouse, a stream of small deltas for
     a trackpad. ``total`` is the distance the model planned."""
     mouse = spec.device == "mouse"
     if mouse:
-        model = generate_wheel_path(distance, rng, spec.wheel.style, spec.wheel.px_per_notch, spec.wheel.px_per_line, spec.stroke_scale)
+        model = generate_wheel_path(distance, rng, spec.wheel.style, spec.wheel.px_per_notch, spec.wheel.px_per_line, spec.stroke_scale, max_delta)
     else:
         model = scroll_model.generate_scroll_path(distance, rng, None, spec.speed_irregularity)
     raw: List[Tuple[float, float]] = []
@@ -290,13 +293,13 @@ def wheel_steps(delta_x: float, delta_y: float, rng: Rng, *, os: Optional[str], 
     out: List[WheelStep] = []
     t = 0.0
     if delta_y != 0:
-        events, end, _ = wheel_with(delta_y, rng, spec)
+        events, end, _ = wheel_with(delta_y, rng, spec, spec.max_delta and spec.max_delta[1])
         out += [("wheel", 0, d, at) for at, d in events]
         t = end
     if delta_x != 0:
         out.append(("key", "Shift", "down", t))
         t += math.exp(gaussian(rng, *_SHIFT_WHEEL_LEAD)) / spec.speed_factor
-        events, _, _ = wheel_with(delta_x, rng, spec)
+        events, _, _ = wheel_with(delta_x, rng, spec, spec.max_delta and spec.max_delta[0])
         out += [("wheel", d, 0, t + at) if os == "macos" else ("wheel", 0, d, t + at) for at, d in events]
         t = out[-1][3] + math.exp(gaussian(rng, *_SHIFT_WHEEL_TRAIL)) / spec.speed_factor
         out.append(("key", "Shift", "up", t))

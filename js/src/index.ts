@@ -68,9 +68,10 @@ export {
   Missed,
   validateSteps,
   PARTS,
-  LANDING_MS,
-  RETRY_MS,
   SCROLL_PASSES,
+  SCROLL_PASSES_MAX,
+  SETTLE_FRAMES,
+  AIM_GRID,
   WHEEL_PROBE,
   WHEEL_SCALE_RANGE,
   type Host,
@@ -84,7 +85,7 @@ export {
 } from './actions.js'
 
 // Page functions the actions evaluate, one source for every language (page_functions.json).
-export { RESOLVE_SELECTOR_JS, HIT_TEST_JS, FRAME_VIEW_JS, onSelector, type FrameView, type HitTestArgs } from './page-functions.js'
+export { RESOLVE_SELECTOR_JS, HIT_TEST_JS, FRAME_VIEW_JS, FIELD_TEXT_JS, SETTLE_JS, FRAMES_JS, onSelector, type FrameView, type HitTestArgs, type SettleArgs, type FramesArgs } from './page-functions.js'
 export {
   SCROLL_PLAN_JS,
   SCROLL_PAD,
@@ -110,7 +111,8 @@ export type {
 } from './options.js'
 
 // Typing engine (advanced/standalone use).
-export { HumanTyper, realClock, type TyperInput, type HumanTyperOptions, type TypingClock } from './typing/typer.js'
+export { fieldHolds, repairOf } from './typing/field-check.js'
+export { HumanTyper, realClock, FIELD_REPAIRS_MAX, TypingMismatch, type TypeResult, type TyperInput, type HumanTyperOptions, type TypingClock } from './typing/typer.js'
 export { KeystrokeTiming, strokesForText, needsShift, type Stroke, type KeyAction } from './typing/timing.js'
 export { generateWheelPath, type WheelStyle, type WheelOptions } from './motion/wheel-model.js'
-export { clickHoldMs, preClickDwellMs, multiClickGapMs, dragStartMs, dragEndMs, dragCarrySpeed } from './motion/click-model.js'
+export { clickHoldMs, defaultClickHoldMs, preClickDwellMs, multiClickGapMs, retryPauseMs, dragStartMs, dragEndMs, dragCarrySpeed } from './motion/click-model.js'

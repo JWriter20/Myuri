@@ -1,4 +1,5 @@
 import { type Driver, type MouseButton, type PageFunction, type PressOptions } from './types.js'
+import { defaultClickHoldMs } from '../motion/click-model.js'
 
 /** Structural shape of a Puppeteer `Page`. */
 export interface PuppeteerLikePage {
@@ -17,8 +18,6 @@ export interface PuppeteerLikePage {
   isClosed(): boolean
 }
 
-/** Hold when the caller gives none; the cursor passes one drawn per click. */
-const CLICK_HOLD_MS = 95
 
 /** Driver wrapping a Puppeteer page. `insertText` falls back to clipboard paste. */
 export function puppeteerDriver(page: PuppeteerLikePage): Driver {
@@ -26,7 +25,7 @@ export function puppeteerDriver(page: PuppeteerLikePage): Driver {
     async move(x, y) {
       await page.mouse.move(x, y)
     },
-    async click(button: MouseButton = 'left', clickCount = 1, holdMs = CLICK_HOLD_MS) {
+    async click(button: MouseButton = 'left', clickCount = 1, holdMs = defaultClickHoldMs(clickCount)) {
       await page.mouse.down({ button, clickCount })
       if (holdMs > 0) await new Promise((r) => setTimeout(r, holdMs))
       await page.mouse.up({ button, clickCount })

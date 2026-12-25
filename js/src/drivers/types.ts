@@ -1,5 +1,6 @@
 import { type BoundingBox, type ViewportSize } from '../math.js'
 import { primaryModifier, type Os } from '../target-os.js'
+import { FIELD_TEXT_JS } from '../page-functions.js'
 
 /** Mouse button for `click`. */
 export type MouseButton = 'left' | 'right' | 'middle'
@@ -37,8 +38,8 @@ export interface Driver {
    * click's place in a multi-click (2 and 3 continue a double/triple click,
    * which browsers use to select a word/line). Defaults to 1. `holdMs` is
    * how long to hold the button between down and up; the cursor draws one per
-   * click from recorded people (see `motion/click-model.ts`). A driver that
-   * ignores it holds for its own fixed time.
+   * click from recorded people (see `motion/click-model.ts`). Without one,
+   * the prebuilt drivers draw their own (`defaultClickHoldMs`).
    */
   click(button?: MouseButton, clickCount?: number, holdMs?: number): Promise<void>
   /** Press a modifier/key down (no release). */
@@ -59,6 +60,13 @@ export interface Driver {
   insertText?(text: string): Promise<void>
   /** Put text on the clipboard. Defaults to `navigator.clipboard` via evaluate. */
   setClipboard?(text: string): Promise<void>
+  /**
+   * The focused text field's text, or null when none can be read
+   * (`FIELD_TEXT_JS`). Defaults to reading it from the page's document, so a
+   * field in a frame of another origin is not read; the Playwright drivers
+   * read it in that frame.
+   */
+  fieldText?(): Promise<string | null>
   /** Whether the page/target is gone. Defaults to always-open. */
   isClosed?(): boolean
   /** Press a mouse button without releasing it (for drags). No default: `drag` needs it. */
@@ -163,6 +171,12 @@ export function defineDriver(driver: Driver, options: { os?: Os } = {}): Resolve
     insertText,
     setClipboard,
     isClosed: driver.isClosed?.bind(driver) ?? (() => false),
+    fieldText:
+      driver.fieldText?.bind(driver) ??
+      (async () => {
+        const text = await driver.evaluate(FIELD_TEXT_JS, null)
+        return typeof text === 'string' ? text : null
+      }),
     mouseDown: driver.mouseDown?.bind(driver) ?? missing('mouseDown'),
     mouseUp: driver.mouseUp?.bind(driver) ?? missing('mouseUp'),
     dispose: driver.dispose?.bind(driver) ?? (async () => {}),
