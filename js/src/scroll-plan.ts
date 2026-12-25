@@ -405,6 +405,9 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
   let hoverLeft = viewLeft + 5
   let hoverRight = viewRight - 5
   const steps = chain.length + (pageCanMoveTarget && windowScrolls(document) ? 1 : 0)
+  // Where the target can sit for the outer scrollers: a scroller skipped for its small band will bring the target
+  // anywhere in its own box, so the outer ones only have to show that box (a list cut by the viewport edge).
+  let aimTop = elRect.top
   for (let i = 0; i < steps; i++) {
     const isPageStep = i === chain.length
     const node = isPageStep ? (document.documentElement as HTMLElement) : chain[i]
@@ -428,7 +431,13 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
     }
     const bH = bBottom - bTop
     // A band too small to ever show the target can't help — skip outward.
-    if (bH < Math.min(elRect.height, 24) + 6) continue
+    if (bH < Math.min(elRect.height, 24) + 6) {
+      if (!isPageStep) {
+        const r = scrollerRectOf(node)
+        aimTop = Math.min(Math.max(aimTop, r.top), Math.max(r.top, r.bottom - elRect.height))
+      }
+      continue
+    }
     const desiredTop = bTop + Math.max(0, bH - elRect.height) * arg.finishPosition
     // An iframe doc root scrolls through its own window (Gecko reports
     // scrollTop 0 on document roots).
@@ -439,7 +448,7 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
       : frameWin
         ? Math.max(0, node.scrollHeight - frameWin.innerHeight)
         : Math.max(0, node.scrollHeight - node.clientHeight)
-    const target = Math.max(0, Math.min(current + (elRect.top - desiredTop), maxScroll))
+    const target = Math.max(0, Math.min(current + (aimTop - desiredTop), maxScroll))
     const delta = target - current
     if (Math.abs(delta) >= 1) {
       chosen = node
