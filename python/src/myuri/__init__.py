@@ -70,7 +70,7 @@ from .rng import SeededRng, gaussian, generate_random_seed, make_rng
 from .settings import MyuriSettings, default_settings, resolve_settings
 from .types import BoundingBox, TimedVector, Vector, ViewportSize
 from .typing_engine.field_check import field_holds, repair_of
-from .typing_engine.typer import FIELD_REPAIRS_MAX, HumanTyper, TypeResult, TyperInput, TypingMismatch
+from .typing_engine.typer import FIELD_REPAIRS_MAX, FieldReading, HumanTyper, TypeResult, TyperInput, TypingMismatch
 
 try:
     __version__ = _metadata.version("myuri")
@@ -103,6 +103,7 @@ __all__ = [
     "HumanTyper",
     "FIELD_REPAIRS_MAX",
     "TypeResult",
+    "FieldReading",
     "TypingMismatch",
     "field_holds",
     "repair_of",

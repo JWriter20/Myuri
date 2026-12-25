@@ -252,26 +252,43 @@ export interface FocusedField {
  * the focus is in a frame this document cannot enter (another origin), whose
  * own document a driver may read (the Playwright driver's `fieldText` does; the
  * default gives null, and one who evaluates this directly gets the `{ frame: true }`). The typer reads it to correct what it typed.
+ *
+ * With `{ key: true }` it gives `{ key, text }` (or `{ key, frame: true }`): `key` names the focused element by its place in its
+ * documents and shadow roots, so the typer can tell a later read of another element (a code box that moved the focus on) from
+ * one of the field it typed in.
  */
-export const FIELD_TEXT_JS = (): string | null | { frame: true } => {
+export const FIELD_TEXT_JS = (
+  arg?: { key: true } | null,
+): string | null | { frame: true } | { key: string; text: string | null } | { key: string; frame: true } => {
+  const place = (e: Element): string => {
+    const at: number[] = []
+    for (let n: Node = e, p = n.parentNode; p && p.nodeType !== 9; n = p, p = n.parentNode) {
+      at.push(Array.prototype.indexOf.call((p as ParentNode).children, n))
+      if (p.nodeType === 11) break
+    }
+    return at.reverse().join('.')
+  }
   let el = document.activeElement as HTMLElement | null
+  let key = el ? place(el) : ''
   for (;;) {
     if (!el) return null
-    if (el.shadowRoot?.activeElement) el = el.shadowRoot.activeElement as HTMLElement
-    else if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+    if (el.shadowRoot?.activeElement) {
+      el = el.shadowRoot.activeElement as HTMLElement
+      key += '>' + place(el)
+    } else if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
       let doc: Document | null = null
       try {
         doc = (el as HTMLIFrameElement).contentDocument
       } catch {
         doc = null
       }
-      if (!doc) return { frame: true }
+      if (!doc) return arg?.key ? { key, frame: true } : { frame: true }
       el = doc.activeElement as HTMLElement | null
+      if (el) key += '|' + place(el)
     } else break
   }
-  if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') return (el as HTMLInputElement).value
-  if (el.isContentEditable) return el.innerText.replace(/\n+$/, '')
-  return null
+  const text = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? (el as HTMLInputElement).value : el.isContentEditable ? el.innerText.replace(/\n+$/, '') : null
+  return arg?.key ? { key, text } : text
 }
 
 export const FOCUSED_FIELD_JS = (): FocusedField | null => {

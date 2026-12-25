@@ -1,6 +1,7 @@
 import { type Driver, type MouseButton, type PageFunction, type PressOptions } from './types.js'
 import { defaultClickHoldMs } from '../motion/click-model.js'
 import { FIELD_TEXT_JS } from '../page-functions.js'
+import type { FieldReading } from '../typing/typer.js'
 
 /**
  * Minimal structural shape of a Playwright `Page`. Declared locally so myuri has
@@ -41,15 +42,18 @@ const HOLDS_FOCUS = (frame: Element): boolean => {
   return el === frame
 }
 
-/** The focused field's text in `frame`, going into the frame of another origin that has the focus. */
-async function fieldTextIn(frame: PlaywrightLikeFrame): Promise<string | null> {
-  const text = await frame.evaluate(FIELD_TEXT_JS, null)
-  if (text === null || typeof text === 'string') return text
+/** The focused field in `frame` (its place and text), going into the frame of another origin that has the focus. */
+async function fieldIn(frame: PlaywrightLikeFrame): Promise<FieldReading | null> {
+  const read = (await frame.evaluate(FIELD_TEXT_JS, { key: true })) as FieldReading | { key: string; frame: true } | null
+  if (!read || !('frame' in read)) return read
   for (const child of frame.childFrames()) {
     const element = await child.frameElement().catch(() => null)
     if (!element) continue
     const focused = await element.evaluate(HOLDS_FOCUS).finally(() => element.dispose())
-    if (focused) return fieldTextIn(child)
+    if (focused) {
+      const inner = await fieldIn(child)
+      return inner && { key: `${read.key}|${inner.key}`, text: inner.text }
+    }
   }
   return null
 }
@@ -60,6 +64,11 @@ async function fieldTextIn(frame: PlaywrightLikeFrame): Promise<string | null> {
  * so `click()` presses at the last moved-to point.
  */
 export function playwrightDriver(page: PlaywrightLikePage): Driver {
+  const field = async (): Promise<FieldReading | null> => {
+    if (page.mainFrame) return fieldIn(page.mainFrame())
+    const read = (await page.evaluate(FIELD_TEXT_JS, { key: true })) as FieldReading | { frame: true } | null
+    return read && 'text' in read ? read : null
+  }
   return {
     async move(x, y) {
       await page.mouse.move(x, y)
@@ -97,9 +106,8 @@ export function playwrightDriver(page: PlaywrightLikePage): Driver {
       return page.isClosed()
     },
     async fieldText() {
-      if (page.mainFrame) return fieldTextIn(page.mainFrame())
-      const text = await page.evaluate(FIELD_TEXT_JS, null)
-      return typeof text === 'string' ? text : null
+      return (await field())?.text ?? null
     },
+    field,
   }
 }

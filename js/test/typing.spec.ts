@@ -503,6 +503,64 @@ function maskedField(mask: string, lose = 0) {
   return { input, shown }
 }
 
+/**
+ * A page of one-character boxes, each passing the focus on once it holds a character (a code entry), or, with `thief`, a single
+ * field the page takes the focus from after the nth keydown. Keys go to the focused element, as in a browser.
+ */
+function focusedPage(boxes: number, opts: { thief?: number; lose?: number } = {}) {
+  // One slot more, for the element that takes the focus.
+  const fields = Array.from({ length: boxes + 1 }, () => '')
+  let focus = 0
+  let downs = 0
+  const keys: { key: string; at: number }[] = []
+  const input: TyperInput = {
+    async down(key) {
+      if (key === 'Shift') return
+      keys.push({ key, at: focus })
+      if (++downs === opts.lose) return
+      if (key === 'Backspace') fields[focus] = Array.from(fields[focus]).slice(0, -1).join('')
+      else if (key.length === 1) {
+        fields[focus] += key
+        if (boxes > 1 && focus < boxes - 1) focus++
+      }
+      if (downs === opts.thief) focus = boxes
+    },
+    async up() {},
+    async text() {
+      return fields[focus]
+    },
+    async field() {
+      return { key: String(focus), text: fields[focus] }
+    },
+  }
+  return { input, fields, keys }
+}
+
+describe('the field it began typing in', () => {
+  it('types the whole code into boxes that pass the focus on, with no key more', async () => {
+    const { input, fields, keys } = focusedPage(8)
+    const result = await new HumanTyper(input, { mistakeMultiplier: 0, rng: makeRng(3), clock: virtualClock() }).type('H4FTZIW7')
+    expect(fields.join('')).toBe('H4FTZIW7')
+    expect(keys.map((k) => k.key)).toEqual(Array.from('H4FTZIW7'))
+    expect(result).toEqual({ verified: false, reason: 'focus moved' })
+  })
+
+  it('still retypes a key a single field lost', async () => {
+    const { input, fields } = focusedPage(1, { lose: 3 })
+    const result = await new HumanTyper(input, { mistakeMultiplier: 0, rng: makeRng(4), clock: virtualClock() }).type('Synthetic')
+    expect(fields[0]).toBe('Synthetic')
+    expect(result).toEqual({ verified: true })
+  })
+
+  it('sends no fix into an element that took the focus', async () => {
+    // The first key is lost, then the page moves the focus: the fix that key needs would land in the other element.
+    const { input, keys } = focusedPage(1, { lose: 1, thief: 4 })
+    const result = await new HumanTyper(input, { mistakeMultiplier: 0, rng: makeRng(4), clock: virtualClock() }).type('Synthetic')
+    expect(keys.filter((k) => k.at !== 0).map((k) => k.key)).toEqual(Array.from('hetic'))
+    expect(result).toEqual({ verified: false, reason: 'focus moved' })
+  })
+})
+
 describe('the field holds exactly the text', () => {
   it('retypes a key the page lost', async () => {
     for (const lose of [2, 7, 12, 19]) {

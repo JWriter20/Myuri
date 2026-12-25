@@ -13,7 +13,7 @@ from .language import get_word_difficulty
 from .markov import MarkovRunResult, MarkovTyper, TypingEvent
 from .timing import KeyAction, KeystrokeTiming, Stroke, needs_shift, strokes_for_text
 from .field_check import field_holds, repair_of
-from .typer import FIELD_REPAIRS_MAX, HumanTyper, TypeResult, TyperInput, TypingClock, TypingMismatch, char_to_key, real_clock
+from .typer import FIELD_REPAIRS_MAX, FieldReading, HumanTyper, TypeResult, TyperInput, TypingClock, TypingMismatch, char_to_key, real_clock
 
 __all__ = [
     "DEFAULT_WPM",
@@ -26,6 +26,7 @@ __all__ = [
     "HumanTyper",
     "FIELD_REPAIRS_MAX",
     "TypeResult",
+    "FieldReading",
     "TypingMismatch",
     "field_holds",
     "repair_of",

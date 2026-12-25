@@ -18,7 +18,7 @@ from myuri.typing_engine.timing import (
     strokes_for_text,
 )
 from myuri.typing_engine.field_check import field_holds, repair_of
-from myuri.typing_engine.typer import HumanTyper, TypingMismatch
+from myuri.typing_engine.typer import FieldReading, HumanTyper, TypingMismatch
 
 PARAGRAPH = (
     "Hello Sarah, thanks for getting back to me so quickly. I have attached the "
@@ -568,6 +568,66 @@ class MaskedField:
 
     async def text(self):
         return self.shown()
+
+
+class FocusedPage:
+    """One-character boxes that each pass the focus on once they hold a character (a code entry), or, with ``thief``, a single
+    field the page takes the focus from after the nth keydown. Keys go to the focused element, as in a browser."""
+
+    def __init__(self, boxes, thief=0, lose=0):
+        self.boxes, self.thief, self.lose = boxes, thief, lose
+        # One slot more, for the element that takes the focus.
+        self.fields = [""] * (boxes + 1)
+        self.focus = 0
+        self.downs = 0
+        self.keys = []
+
+    async def down(self, key):
+        if key == "Shift":
+            return
+        self.keys.append((key, self.focus))
+        self.downs += 1
+        if self.downs != self.lose:
+            if key == "Backspace":
+                self.fields[self.focus] = self.fields[self.focus][:-1]
+            elif len(key) == 1:
+                self.fields[self.focus] += key
+                if self.boxes > 1 and self.focus < self.boxes - 1:
+                    self.focus += 1
+        if self.downs == self.thief:
+            self.focus = self.boxes
+
+    async def up(self, key):
+        pass
+
+    async def text(self):
+        return self.fields[self.focus]
+
+    async def field(self):
+        return FieldReading(str(self.focus), self.fields[self.focus])
+
+
+def test_boxes_that_pass_the_focus_on_get_the_whole_code_and_no_key_more():
+    page = FocusedPage(8)
+    result = asyncio.run(HumanTyper(page, mistake_multiplier=0, rng=make_rng(3), clock=VirtualClock()).type("H4FTZIW7"))
+    assert "".join(page.fields) == "H4FTZIW7"
+    assert [k for k, _ in page.keys] == list("H4FTZIW7")
+    assert (result.verified, result.reason) == (False, "focus moved")
+
+
+def test_a_key_a_single_field_lost_is_still_retyped():
+    page = FocusedPage(1, lose=3)
+    result = asyncio.run(HumanTyper(page, mistake_multiplier=0, rng=make_rng(4), clock=VirtualClock()).type("Synthetic"))
+    assert page.fields[0] == "Synthetic"
+    assert result.verified
+
+
+def test_no_fix_goes_into_an_element_that_took_the_focus():
+    # The first key is lost, then the page moves the focus: the fix that key needs would land in the other element.
+    page = FocusedPage(1, lose=1, thief=4)
+    result = asyncio.run(HumanTyper(page, mistake_multiplier=0, rng=make_rng(4), clock=VirtualClock()).type("Synthetic"))
+    assert [k for k, at in page.keys if at != 0] == list("hetic")
+    assert (result.verified, result.reason) == (False, "focus moved")
 
 
 def test_a_key_the_page_lost_is_retyped():

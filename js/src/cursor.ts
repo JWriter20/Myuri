@@ -203,6 +203,7 @@ export class Cursor {
       up: (key) => this.driver.up(key),
       insertText: (text) => this.driver.insertText(text),
       text: () => this.driver.fieldText(),
+      field: () => this.driver.field(),
     }
     this.typer = new HumanTyper(typerInput, {
       wpm: this.settings.typing.wpm,

@@ -11,6 +11,7 @@ from typing import Any, Optional
 
 from ..motion.click_model import default_click_hold_ms
 from ..page_functions import FIELD_TEXT_JS
+from ..typing_engine.typer import FieldReading
 from .base import Driver
 
 
@@ -23,11 +24,13 @@ _HOLDS_FOCUS_JS = """(frame) => {
 }"""
 
 
-async def _field_text_in(frame: Any) -> Optional[str]:
-    """The focused field's text in ``frame``, going into the frame of another origin that has the focus."""
-    text = await frame.evaluate(FIELD_TEXT_JS, None)
-    if text is None or isinstance(text, str):
-        return text
+async def _field_in(frame: Any) -> Optional[FieldReading]:
+    """The focused field in ``frame`` (its place and text), going into the frame of another origin that has the focus."""
+    read = await frame.evaluate(FIELD_TEXT_JS, {"key": True})
+    if not isinstance(read, dict):
+        return None
+    if "frame" not in read:
+        return FieldReading(read["key"], read["text"])
     for child in frame.child_frames:
         try:
             element = await child.frame_element()
@@ -38,7 +41,8 @@ async def _field_text_in(frame: Any) -> Optional[str]:
         finally:
             await element.dispose()
         if focused:
-            return await _field_text_in(child)
+            inner = await _field_in(child)
+            return inner and FieldReading(f"{read['key']}|{inner.key}", inner.text)
     return None
 
 
@@ -63,10 +67,14 @@ class PlaywrightDriver(Driver):
         await self._page.mouse.up(button=button)
 
     async def field_text(self) -> Optional[str]:
+        read = await self.field()
+        return read.text if read is not None else None
+
+    async def field(self) -> Optional[FieldReading]:
         main = getattr(self._page, "main_frame", None)
         if main is None:
-            return await super().field_text()
-        return await _field_text_in(main)
+            return await super().field()
+        return await _field_in(main)
 
     async def down(self, key: str) -> None:
         await self._page.keyboard.down(key)

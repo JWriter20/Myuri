@@ -20,7 +20,7 @@ from .profile import profile_from_seed
 from .rng import Rng, generate_random_seed, make_rng
 from .target_os import primary_modifier
 from .types import BoundingBox, Vector, point_in_box
-from .typing_engine.typer import HumanTyper, TypeResult
+from .typing_engine.typer import FieldReading, HumanTyper, TypeResult
 
 _BOX_FIELDS = (
     "width_padding_percentage", "height_padding_percentage",
@@ -167,6 +167,10 @@ class _DriverTyperInput:
     async def text(self) -> Optional[str]:
         """The focused field's text, for the typer's corrections."""
         return await self._d.field_text()
+
+    async def field(self) -> Optional[FieldReading]:
+        """The focused element's place and text, so the typer fixes only the field it began in."""
+        return await self._d.field()
 
 
 class Cursor:

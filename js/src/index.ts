@@ -112,7 +112,7 @@ export type {
 
 // Typing engine (advanced/standalone use).
 export { fieldHolds, repairOf } from './typing/field-check.js'
-export { HumanTyper, realClock, FIELD_REPAIRS_MAX, TypingMismatch, type TypeResult, type TyperInput, type HumanTyperOptions, type TypingClock } from './typing/typer.js'
+export { HumanTyper, realClock, FIELD_REPAIRS_MAX, TypingMismatch, type TypeResult, type TyperInput, type FieldReading, type HumanTyperOptions, type TypingClock } from './typing/typer.js'
 export { KeystrokeTiming, strokesForText, needsShift, type Stroke, type KeyAction } from './typing/timing.js'
 export { generateWheelPath, type WheelStyle, type WheelOptions } from './motion/wheel-model.js'
 export { clickHoldMs, defaultClickHoldMs, preClickDwellMs, multiClickGapMs, retryPauseMs, dragStartMs, dragEndMs, dragCarrySpeed } from './motion/click-model.js'
