@@ -221,8 +221,8 @@ export interface WheelSpec {
   maxDelta?: { x: number; y: number }
 }
 
-/** Chromium ignores very small wheel deltas, so a trackpad's are sent in batches of at least this many px. */
-const MIN_TRACKPAD_DELTA = 8
+/** @internal Chromium ignores very small wheel deltas, so a trackpad's are sent in batches of at least this many px. */
+export const MIN_TRACKPAD_DELTA = 8
 
 /**
  * @internal One wheel gesture of `distance` px as [at ms, delta px] events:

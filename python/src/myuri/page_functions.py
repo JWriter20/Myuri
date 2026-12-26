@@ -5,12 +5,14 @@ The JS package is their source (``js/src/page-functions.ts`` and
 ``page_functions.json`` from its build, and a JS test fails when the file is
 out of date. Coordinates are in the viewport of the window that runs them.
 
-- ``SCROLL_PLAN_JS``: ``(el, {finishPosition, pad, edge, fromX, fromY, page, clip, part, still})`` ->
+- ``SCROLL_PLAN_JS``: ``(el, {finishPosition, pad, edge, fromX, fromY, page, clip, part, still, step})`` ->
   the scroll plan, or None when the element is not visible. For a plan run in
   a frame, ``page`` is the page's viewport ``{x, y, width, height}`` in that
   window, ``clip`` the part of the window that shows and ``still`` whether a
   wheel leaves the window unscrolled; ``part`` is the part of the element to
-  bring into view, in place of its box.
+  bring into view, in place of its box; ``step`` the page px the least wheel
+  event moves, by which a scroller showing a thin strip of itself is scrolled
+  into view first.
 - ``HIT_TEST_JS``: ``(el, {x, y, pressing} | None)`` -> why a press at the point
   (the element's middle for None) would miss the element, or None.
 - ``FRAME_VIEW_JS``: ``(frame, shown | None) -> {box, clip, scrolls}``: the

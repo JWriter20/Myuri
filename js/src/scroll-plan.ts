@@ -12,6 +12,12 @@ export interface ScrollPlan {
   /** The chosen scroller is the page (drives wheel-multiplier calibration). */
   isPage: boolean
   /**
+   * Which scroller was chosen: 'page' for the window, else where the element
+   * is in the document (child indices from the root, through shadow roots and
+   * frames), which stays the same while the page keeps its layout; '' for none.
+   */
+  scroller?: string
+  /**
    * How far (px) the chosen scroller can still scroll the way of `deltaY`. A
    * scroll that moved the target this far ran into the scroller's limit, so
    * what it moved says nothing of what a wheel px moves.
@@ -78,6 +84,13 @@ export interface ScrollPlanArgs {
    * wheel over it moved nothing, so it has none.
    */
   lists?: boolean
+  /**
+   * Page px one wheel event moves at least: a notch, a line or a trackpad's
+   * least delta. A scroller showing too little of itself to place the target
+   * at that step is brought into view by the scrollers around it first.
+   * Without it, or at 0, no scroller is passed over for its step.
+   */
+  step?: number
 }
 
 /**
@@ -436,6 +449,9 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
   // Where the target can sit for the outer scrollers: a scroller skipped for its small band will bring the target
   // anywhere in its own box, so the outer ones only have to show that box (a list cut by the viewport edge).
   let aimTop = elRect.top
+  // A scroller showing too little of itself for its wheel step, kept for when no scroller around it can show more.
+  let thin: { node: HTMLElement; aim: number; delta: number; room: number; offset: number; band: [number, number, number, number] } | null = null
+  const step = arg.step ?? 0
   for (let i = 0; i < steps; i++) {
     const isPageStep = i === chain.length
     const node = isPageStep ? (document.documentElement as HTMLElement) : chain[i]
@@ -449,22 +465,34 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
       bBottom = Math.min(bBottom, r.bottom)
       bLeft = Math.max(bLeft, r.left)
       bRight = Math.min(bRight, r.right)
+    }
+    // The most of the scroller the scrollers around it can show: its own height, cut to theirs and the clear band.
+    let fullH = clearBottom - clearTop
+    if (!isPageStep) {
+      fullH = Math.min(fullH, scrollerRectOf(node).height)
       for (let j = i + 1; j < chain.length; j++) {
         const outer = scrollerRectOf(chain[j])
         bTop = Math.max(bTop, outer.top)
         bBottom = Math.min(bBottom, outer.bottom)
         bLeft = Math.max(bLeft, outer.left)
         bRight = Math.min(bRight, outer.right)
+        fullH = Math.min(fullH, outer.height)
       }
     }
     const bH = bBottom - bTop
-    // A band too small to ever show the target can't help — skip outward.
-    if (bH < Math.min(elRect.height, 24) + 6) {
+    // A band too small to ever show the target can't help — skip outward. Nor
+    // can one that shows too little of its scroller to place the target at a
+    // wheel step when the scrollers around it can show more: a person scrolls
+    // the list into view, then wheels it.
+    const tooThin = step > 0 && !isPageStep && bH < Math.min(elRect.height + step, fullH) - 1
+    if (bH < Math.min(elRect.height, 24) + 6 || (tooThin && !thin)) {
+      const aim = aimTop
       if (!isPageStep) {
         const r = scrollerRectOf(node)
         aimTop = Math.min(Math.max(aimTop, r.top), Math.max(r.top, r.bottom - elRect.height))
       }
-      continue
+      if (bH >= Math.min(elRect.height, 24) + 6) thin = { node, aim, delta: 0, room: 0, offset: 0, band: [bTop, bBottom, bLeft, bRight] }
+      else continue
     }
     const desiredTop = bTop + Math.max(0, bH - elRect.height) * arg.finishPosition
     // An iframe doc root scrolls through its own window (Gecko reports
@@ -476,8 +504,12 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
       : frameWin
         ? Math.max(0, node.scrollHeight - frameWin.innerHeight)
         : Math.max(0, node.scrollHeight - node.clientHeight)
-    const target = Math.max(0, Math.min(current + (aimTop - desiredTop), maxScroll))
+    const target = Math.max(0, Math.min(current + (thin?.node === node ? thin.aim : aimTop) - desiredTop, maxScroll))
     const delta = target - current
+    if (thin?.node === node) {
+      thin = { ...thin, delta, room: delta > 0 ? maxScroll - current : current, offset: current }
+      continue
+    }
     if (Math.abs(delta) >= 1) {
       chosen = node
       chosenDelta = delta
@@ -490,6 +522,14 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
       hoverRight = bRight
       break
     }
+  }
+  if (!chosen && thin && Math.abs(thin.delta) >= 1) {
+    // Nothing around the thin scroller shows more of it: it is wheeled where it shows.
+    chosen = thin.node
+    chosenDelta = thin.delta
+    chosenRoom = thin.room
+    chosenOffset = thin.offset
+    ;[hoverTop, hoverBottom, hoverLeft, hoverRight] = thin.band
   }
 
   // Hover: the NEAREST point to the cursor from which a wheel actually
@@ -567,12 +607,42 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
       }
     }
   }
+  // Where an element is in the document: its child index under each parent, up through shadow hosts ('s') and
+  // frame elements ('f'). Read from the page as it is; nothing is written to it.
+  const placeOf = (n: Element): string => {
+    const at: string[] = []
+    for (let c: Element | null = n; c; ) {
+      const p: Element | null = c.parentElement
+      if (p) {
+        at.push(String(Array.prototype.indexOf.call(p.children, c)))
+        c = p
+        continue
+      }
+      const r = c.getRootNode() as ShadowRoot | Document
+      if ((r as ShadowRoot).host) {
+        at.push('s')
+        c = (r as ShadowRoot).host
+        continue
+      }
+      let fe: Element | null = null
+      try {
+        fe = ((r as Document).defaultView?.frameElement as Element | null) ?? null
+      } catch {
+        fe = null
+      }
+      if (!fe) break
+      at.push('f')
+      c = fe
+    }
+    return at.reverse().join('/')
+  }
   return {
     inView,
     deltaY: chosenDelta,
     hoverX,
     hoverY,
     isPage: chosenIsPage,
+    scroller: chosen == null ? '' : chosenIsPage ? 'page' : placeOf(chosen),
     room: chosenRoom,
     offset: chosenOffset,
     wheelOnly: chosen != null && wheelOnly.includes(chosen),

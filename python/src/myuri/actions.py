@@ -42,7 +42,7 @@ from typing import Any, Callable, Dict, Generator, List, Mapping, Optional, Prot
 from .geometry import get_random_box_point, should_overshoot
 from .motion.click_model import retry_pause_ms
 from .page_functions import FRAME_VIEW_JS, HIT_TEST_JS, SCROLL_EDGE, SCROLL_PAD, SCROLL_PLAN_JS, SETTLE_JS
-from .plan import CLICK_RUN_MS, WheelSpec, move_with, plan_click, plan_point, plan_press, plan_type, wheel_steps, wheel_style_for
+from .plan import _MIN_TRACKPAD_DELTA, CLICK_RUN_MS, WheelSpec, move_with, plan_click, plan_point, plan_press, plan_type, wheel_steps, wheel_style_for
 from .rng import Rng
 from .settings import MyuriSettings, resolve_settings
 from .target_os import check_os
@@ -428,11 +428,12 @@ class Actions:
         here = yield from self._here()
         width, height = yield self.host.viewport()
         around = yield from self._around(target, {"x": 0, "y": 0, "width": width, "height": height})
+        step = self._wheel_step()
 
         def args(x: float, y: float, of: Optional[Dict[str, Any]], part: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
             """A plan in the window at (x, y) on the page, which is that of the frame ``of``."""
             arg: Dict[str, Any] = {
-                "finishPosition": self.finish_position, "pad": SCROLL_PAD, "edge": SCROLL_EDGE,
+                "finishPosition": self.finish_position, "pad": SCROLL_PAD, "edge": SCROLL_EDGE, "step": step,
                 "fromX": here.x - x, "fromY": here.y - y,
                 "page": {"x": -x, "y": -y, "width": width, "height": height},
             }
@@ -478,7 +479,7 @@ class Actions:
             if outer is not None and not outer["inView"] and abs(outer["deltaY"]) >= 1:
                 plan.update(
                     deltaY=outer["deltaY"], hoverX=outer["hoverX"] + x, hoverY=outer["hoverY"] + y,
-                    isPage=outer["isPage"], room=outer.get("room"),
+                    isPage=outer["isPage"], scroller=outer.get("scroller"), window=i, room=outer.get("room"),
                     wheelOnly=outer.get("wheelOnly", False), offset=outer.get("offset"))
                 return plan
         if narrow:
@@ -680,6 +681,7 @@ class Actions:
         probed = False
         closest = math.inf
         idle = 0
+        wheeled: Optional[str] = None
         for _ in range(SCROLL_PASSES_MAX):
             plan = yield from self.measure(target)
             if plan is None or plan["inView"] or abs(plan["deltaY"]) < 1:
@@ -694,6 +696,14 @@ class Actions:
             closest = min(closest, distance)
             # Over the scroller the plan chose, so the wheel scrolls it.
             yield from self._part("move", plan["hoverX"], plan["hoverY"])
+            # A scroller other than the one the last pass wheeled, which that scroll brought into view: the person
+            # looks at it before turning the wheel over it. A wheel straight after the move would still go to the last
+            # scroller (Firefox keeps a wheel transaction on it until the pointer has rested on the new one).
+            window = plan.get("window")
+            scroller = f"{'' if window is None else window}:{plan.get('scroller')}"
+            if wheeled is not None and scroller != wheeled:
+                yield from self._wait(retry_pause_ms(self.rng))
+            wheeled = scroller
             probe = not probed and self.wheel_scale is None and abs(plan["deltaY"]) > WHEEL_PROBE["min_px"]
             probed = probed or probe
             self._wheel_sent = math.nan
@@ -752,6 +762,15 @@ class Actions:
     def _wheel_spec(self) -> WheelSpec:
         """How the wheel turns for the scroll under way."""
         return WheelSpec(self.device, self.settings.scroll.wheel, self.speed_irregularity, self.speed_factor, self.wheel_scale or 1.0)
+
+    def _wheel_step(self) -> float:
+        """Page px the least wheel event moves: a notch, a line on macOS, or a trackpad's least delta."""
+        wheel = self.settings.scroll.wheel
+        if self.device == "mouse":
+            unit = wheel.px_per_line if wheel.style == "macos" else wheel.px_per_notch
+        else:
+            unit = _MIN_TRACKPAD_DELTA
+        return unit / (self.wheel_scale or 1)
 
     def _wheel_plan(self, dx: float, dy: float) -> Flow:
         """The wheel steps for a scroll of (``dx``, ``dy``) page px, with the wheel
