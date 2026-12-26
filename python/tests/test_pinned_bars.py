@@ -54,6 +54,20 @@ async def test_clicks_the_header_of_a_fixed_popup_drawn_over_the_bars(page, top)
 
 
 @pytest.mark.asyncio
+async def test_clicks_a_label_inside_a_button_of_a_fixed_popup_drawn_over_the_bars(page):
+    # The label takes no pointer events, so a press on it lands on its button, which the hit test takes as the label.
+    html = popup_html(114).replace(
+        "<div id=\"switch\" style=\"width:192px\" onclick=\"document.title=\\'clicked\\'\">December 2008</div>",
+        "<button style=\"width:192px;height:40px;padding:0;border:0\" onclick=\"document.title=\\'clicked\\'\">"
+        "<span id=\"switch\" style=\"pointer-events:none\">December 2008</span></button>",
+    )
+    await page.set_content(html)
+    assert await page.evaluate("() => document.getElementById('host').shadowRoot.querySelector('button') != null")
+    await cursor_for(page).click("#host >> #switch", ClickOptions(max_tries=1))
+    assert await page.title() == "clicked"
+
+
+@pytest.mark.asyncio
 async def test_scrolls_a_target_in_the_page_out_from_under_a_sticky_bar_before_clicking_it(page):
     await page.set_content(
         '<!doctype html><html><body style="margin:0;height:3000px">'

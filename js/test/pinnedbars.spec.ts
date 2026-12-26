@@ -41,6 +41,20 @@ describe.skipIf(!hasChromium)('a target and the pinned bars at the top of the pa
     })
   }
 
+  it('clicks a label inside a button of a fixed popup drawn over the bars, where a press lands on the button', async () => {
+    // The label takes no pointer events, so a press on it lands on its button, which the hit test takes as the label.
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+    await page.setContent(popupHtml(114).replace(
+      '<div id="switch" style="width:192px" onclick="document.title=\\\'clicked\\\'">December 2008</div>',
+      '<button style="width:192px;height:40px;padding:0;border:0" onclick="document.title=\\\'clicked\\\'"><span id="switch" style="pointer-events:none">December 2008</span></button>',
+    ))
+    expect(await page.evaluate(() => document.getElementById('host')!.shadowRoot!.querySelector('button') != null)).toBe(true)
+    const cursor = createCursor({ driver: fromPlaywright(page), seed: 1, start: { x: 640, y: 400 } })
+    await cursor.click('#host >> #switch', { attempts: 1 })
+    expect(await page.title()).toBe('clicked')
+    await page.close()
+  })
+
   it('scrolls a target in the page out from under a sticky bar before clicking it', async () => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
     await page.setContent(`<!doctype html><html><body style="margin:0;height:3000px">
