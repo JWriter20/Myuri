@@ -70,7 +70,8 @@ export interface Driver {
   fieldText?(): Promise<string | null>
   /**
    * The focused element's place (`key`, as `FIELD_TEXT_JS` names it) and its text (null when it is no text field), or null when
-   * nothing has the focus or it cannot be read. The typer checks its field by it. Defaults as `fieldText` does.
+   * nothing has the focus or it cannot be read. The typer checks its field by it. Defaults as `fieldText` does; with a `fieldText`
+   * of its own, `{ key: '', text }` with that text, null or not.
    */
   field?(): Promise<FieldReading | null>
   /** Whether the page/target is gone. Defaults to always-open. */
@@ -183,13 +184,11 @@ export function defineDriver(driver: Driver, options: { os?: Os } = {}): Resolve
         const text = await driver.evaluate(FIELD_TEXT_JS, null)
         return typeof text === 'string' ? text : null
       }),
-    // A driver that reads the field its own way and names no place keeps that reading, unchecked (`key` the same every time).
+    // A driver that reads the field its own way and names no place keeps that reading, unchecked: `key` the same every time,
+    // even when its text is null, as it cannot tell that nothing has the focus from a field it cannot read.
     field:
       driver.field?.bind(driver) ??
-      (driver.fieldText && (async () => {
-        const text = await driver.fieldText!()
-        return text === null ? null : { key: '', text }
-      })) ??
+      (driver.fieldText && (async () => ({ key: '', text: await driver.fieldText!() }))) ??
       (async () => {
         const read = (await driver.evaluate(FIELD_TEXT_JS, { key: true })) as FieldReading | { frame: true } | null
         return read && 'text' in read ? read : null

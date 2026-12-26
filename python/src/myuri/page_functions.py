@@ -26,7 +26,7 @@ out of date. Coordinates are in the viewport of the window that runs them.
   when the focus is in a frame of another origin, which this document cannot
   enter (the Playwright driver's ``field_text`` reads that frame's own
   document; the default ``Driver.field_text`` gives None). With
-  ``{"key": True}`` it gives ``{"key", "text"}`` (or ``{"key", "frame": True}``):
+  ``{"key": True}`` it gives ``{"key": ..., "text": ...}`` (or ``{"key": ..., "frame": True}``):
   ``key`` names the focused element by its place, so the typer can tell a read
   of another element from one of the field it typed in.
 - ``SETTLE_JS``: ``(el, {from, still, begin, timeout}) ->`` a promise of the

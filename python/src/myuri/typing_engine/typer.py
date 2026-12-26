@@ -257,13 +257,13 @@ class HumanTyper:
         base = await read() if readable and not skip else None
 
         def guard(n: int) -> Dict[int, Callable[[], Awaitable[Optional[_Fix]]]]:
-            """Before each key of a fix after its first, the focus is checked: none goes into another element."""
+            """Before each key of a fix, the focus is checked: none goes into another element."""
 
             async def check() -> Optional[_Fix]:
                 await read()
                 return _Fix([], n) if moved[0] else None
 
-            return {i: check for i in range(1, n)}
+            return {i: check for i in range(n)}
         # What the field holds after each stroke, as the typist means it.
         shown: List[str] = []
         for st in strokes:
@@ -358,7 +358,7 @@ class HumanTyper:
 
         Keys are sent without waiting for the page to handle the last; text,
         the field's reading and the end wait for them. ``checks``, by stroke,
-        run before its keydown once the keys before it are handled; one may
+        run before its keydown (or insert) once the keys before it are handled; one may
         give the strokes to play in place of it up to their ``end`` stroke. If
         the input throws, every key still held is released before the error
         propagates.
@@ -395,7 +395,7 @@ class HumanTyper:
                 failed()
                 if a.stroke is not None and a.stroke <= skip_to:
                     continue
-                check = checks.pop(a.stroke, None) if checks and a.type == "down" and a.stroke is not None else None
+                check = checks.pop(a.stroke, None) if checks and a.type != "up" and a.stroke is not None else None
                 if check is not None:
                     # At the time the stroke is due: the reading is part of the pause before it.
                     due = start + a.at - self._clock.now()

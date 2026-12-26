@@ -12,7 +12,7 @@ from typing import Any, Optional
 from ..motion.click_model import default_click_hold_ms
 from ..page_functions import FIELD_TEXT_JS
 from ..typing_engine.typer import FieldReading
-from .base import Driver
+from .base import Driver, _keyed_field
 
 
 
@@ -73,7 +73,7 @@ class PlaywrightDriver(Driver):
     async def field(self) -> Optional[FieldReading]:
         main = getattr(self._page, "main_frame", None)
         if main is None:
-            return await super().field()
+            return await _keyed_field(self)
         return await _field_in(main)
 
     async def down(self, key: str) -> None:

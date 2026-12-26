@@ -228,8 +228,8 @@ export class HumanTyper {
       return moved ? null : (now?.text ?? null)
     }
     const base = skip || !readable ? null : await read()
-    // Before each key of a fix after its first, the focus is checked: none goes into another element.
-    const guard = (n: number) => new Map(Array.from({ length: Math.max(0, n - 1) }, (_, i) => [i + 1, async () => {
+    // Before each key of a fix, the focus is checked: none goes into another element.
+    const guard = (n: number) => new Map(Array.from({ length: n }, (_, i) => [i, async () => {
       await read()
       return moved ? { strokes: [], end: n } : null
     }] as const))
@@ -303,7 +303,7 @@ export class HumanTyper {
   /**
    * Play a timeline on the absolute clock. Keys are sent without waiting for
    * the page to handle the last; text, the field's reading and the end wait
-   * for them. `checks`, by stroke, run before its keydown once the keys before
+   * for them. `checks`, by stroke, run before its keydown (or insert) once the keys before
    * it are handled; one may give the strokes to play in place of it up to their
    * `end` stroke. If the input throws,
    * every key still held is released before the error propagates.
@@ -339,7 +339,7 @@ export class HumanTyper {
       for (const a of actions) {
         failed()
         if (a.stroke !== undefined && a.stroke <= skipTo) continue
-        const check = a.type === 'down' && a.stroke !== undefined ? checks?.get(a.stroke) : undefined
+        const check = a.type !== 'up' && a.stroke !== undefined ? checks?.get(a.stroke) : undefined
         if (check) {
           checks!.delete(a.stroke!)
           // At the time the stroke is due: the reading is part of the pause before it.
