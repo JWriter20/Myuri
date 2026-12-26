@@ -1,5 +1,6 @@
 import { VIEWPORT_PADDING } from './geometry.js'
 import type { BoundingBox } from './math.js'
+import { HIT_TEST_JS } from './page-functions.js'
 
 /** One pass of the container-aware scroll planner (see SCROLL_PLAN_JS). */
 export interface ScrollPlan {
@@ -93,42 +94,8 @@ export interface ScrollPlanArgs {
   step?: number
 }
 
-/**
- * Container-aware scroll plan. One pass computes:
- *
- *  - the CLEAR BAND: the viewport minus pinned (fixed/sticky) top/bottom bars,
- *    probed at the target's column — a target behind a sticky action footer is
- *    only reachable inside this band, so all positioning targets it rather
- *    than raw viewport fractions (finishPosition·vh lands exactly on a 50vh
- *    footer's edge);
- *  - the CHOSEN SCROLLER: the innermost scrollable ancestor that can actually
- *    MOVE the target toward finishPosition inside its own visible band. An
- *    exhausted scroller (a top-anchored first option in a list already at
- *    scrollTop 0) yields delta 0 and we ESCALATE to the next ancestor up the
- *    chain, ending at the page. A position:fixed ancestor caps the chain:
- *    window scroll cannot move anything inside it, so such targets are only
- *    ever revealed by scrolling their own containers (via wheel over them).
- *    A box that hides its overflow and cuts the target off is a scroller too:
- *    a person hovers the list and turns the wheel, which only the page's own
- *    handler can scroll (`wheelOnly`);
- *  - the CLICK REGION: the target's on-screen clip (element ∩ scroller rects
- *    ∩ clear band), with occlusion judged across the region — not just the
- *    center point, which passed for targets straddling a footer edge.
- *
- * Self-contained so it can be serialized into the page: pass it to an
- * `evaluate` with the target element, e.g. Playwright's
- * `handle.evaluate(SCROLL_PLAN_JS, args)`. Null when the element is not visible.
- *
- * A plan sees only its own window and the same-origin frames in it. For a
- * target in a frame, `clip` says what shows of that window, so a target the
- * frame's own box (or a frame around that) cuts off is not in view, and a
- * plan for the frame element with `part` scrolls the window the frame is in.
- *
- * Coordinates are those of the window the plan runs in. That window is
- * `document.defaultView`, never `window`: in an isolated world `window` may be
- * the world's own global, which no element's `defaultView` is.
- */
-export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan | null => {
+// The plan, given the hit test a press is judged by (HIT_TEST_JS); SCROLL_PLAN_JS passes it in, in the page.
+const planScroll = (el: HTMLElement, arg: ScrollPlanArgs, hitTest: typeof HIT_TEST_JS): ScrollPlan | null => {
   const view = document.defaultView
   // Offset of a node's document viewport in this window's coordinates, so
   // every rect from inside a same-origin iframe of this window is translated
@@ -346,17 +313,26 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
 
   // Clear band: the viewport minus pinned bars, probed at the target's
   // column. Iterates a few levels for stacked bars (banner over header).
+  // A bar is left out only if it covers the target where the two overlap. If
+  // the target is drawn over the bar (a fixed popup opened over the page's
+  // pinned header), the band stops shrinking at that bar.
   let clearTop = padTop
   let clearBottom = padBottom
   const probeX = Math.min(Math.max(elRect.left + elRect.width / 2, viewLeft + 5), viewRight - 5)
+  // The target is drawn over the bar where they overlap: a press there reaches it.
+  const beneathTarget = (r: { top: number; bottom: number }): boolean => {
+    const top = Math.max(r.top, elRect.top)
+    const bottom = Math.min(r.bottom, elRect.bottom)
+    return bottom - top >= 1 && hitTest(el, { x: probeX, y: Math.round((top + bottom) / 2), pressing: false }) == null
+  }
   for (let i = 0; i < 4; i++) {
     const r = pinnedRectAt(probeX, clearTop + 1)
-    if (r && r.bottom > clearTop) clearTop = Math.min(r.bottom + 2, viewBottom)
+    if (r && r.bottom > clearTop && !beneathTarget(r)) clearTop = Math.min(r.bottom + 2, viewBottom)
     else break
   }
   for (let i = 0; i < 4; i++) {
     const r = pinnedRectAt(probeX, clearBottom - 1)
-    if (r && r.top < clearBottom) clearBottom = Math.max(r.top - 2, viewTop)
+    if (r && r.top < clearBottom && !beneathTarget(r)) clearBottom = Math.max(r.top - 2, viewTop)
     else break
   }
   if (clearBottom - clearTop < 40) {
@@ -651,3 +627,46 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
     borders: [parseInt(elStyle.borderLeftWidth, 10), parseInt(elStyle.borderTopWidth, 10)],
   }
 }
+
+/**
+ * Container-aware scroll plan. One pass computes:
+ *
+ *  - the CLEAR BAND: the viewport minus pinned (fixed/sticky) top/bottom bars,
+ *    probed at the target's column — a target behind a sticky action footer is
+ *    only reachable inside this band, so all positioning targets it rather
+ *    than raw viewport fractions (finishPosition·vh lands exactly on a 50vh
+ *    footer's edge);
+ *  - the CHOSEN SCROLLER: the innermost scrollable ancestor that can actually
+ *    MOVE the target toward finishPosition inside its own visible band. An
+ *    exhausted scroller (a top-anchored first option in a list already at
+ *    scrollTop 0) yields delta 0 and we ESCALATE to the next ancestor up the
+ *    chain, ending at the page. A position:fixed ancestor caps the chain:
+ *    window scroll cannot move anything inside it, so such targets are only
+ *    ever revealed by scrolling their own containers (via wheel over them).
+ *    A box that hides its overflow and cuts the target off is a scroller too:
+ *    a person hovers the list and turns the wheel, which only the page's own
+ *    handler can scroll (`wheelOnly`);
+ *  - the CLICK REGION: the target's on-screen clip (element ∩ scroller rects
+ *    ∩ clear band), with occlusion judged across the region — not just the
+ *    center point, which passed for targets straddling a footer edge.
+ *
+ * Self-contained so it can be serialized into the page: pass it to an
+ * `evaluate` with the target element, e.g. Playwright's
+ * `handle.evaluate(SCROLL_PLAN_JS, args)`. Null when the element is not visible.
+ *
+ * A plan sees only its own window and the same-origin frames in it. For a
+ * target in a frame, `clip` says what shows of that window, so a target the
+ * frame's own box (or a frame around that) cuts off is not in view, and a
+ * plan for the frame element with `part` scrolls the window the frame is in.
+ *
+ * Coordinates are those of the window the plan runs in. That window is
+ * `document.defaultView`, never `window`: in an isolated world `window` may be
+ * the world's own global, which no element's `defaultView` is.
+ */
+export const SCROLL_PLAN_JS: (el: HTMLElement, arg: ScrollPlanArgs) => ScrollPlan | null = Object.defineProperty(
+  (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan | null => planScroll(el, arg, HIT_TEST_JS),
+  // What a driver sends the page is the function's text: the plan with the hit test written into it. Made from
+  // the two functions' text, so no code is compiled from a string here or in the page (a strict CSP allows it).
+  'toString',
+  { value: () => `(el, arg) => (${planScroll})(el, arg, ${HIT_TEST_JS})` },
+)
