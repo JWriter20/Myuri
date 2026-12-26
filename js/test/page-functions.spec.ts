@@ -13,3 +13,11 @@ describe('page_functions.json', () => {
     expect(readFileSync(path, 'utf8')).toBe(built)
   })
 })
+
+describe('the package', () => {
+  it('loads where code may not be compiled from strings, as under a strict CSP', () => {
+    const load = "import('./dist/index.js').then((m) => process.stdout.write(String(typeof m.SCROLL_PLAN_JS === 'function' && String(m.SCROLL_PLAN_JS).includes(String(m.HIT_TEST_JS)))))"
+    const out = execFileSync(process.execPath, ['--disallow-code-generation-from-strings', '-e', load], { cwd: root, encoding: 'utf8' })
+    expect(out).toBe('true')
+  })
+})

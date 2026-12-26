@@ -663,7 +663,10 @@ const planScroll = (el: HTMLElement, arg: ScrollPlanArgs, hitTest: typeof HIT_TE
  * `document.defaultView`, never `window`: in an isolated world `window` may be
  * the world's own global, which no element's `defaultView` is.
  */
-export const SCROLL_PLAN_JS = new Function('el', 'arg', `return (${planScroll})(el, arg, ${HIT_TEST_JS})`) as (
-  el: HTMLElement,
-  arg: ScrollPlanArgs,
-) => ScrollPlan | null
+export const SCROLL_PLAN_JS: (el: HTMLElement, arg: ScrollPlanArgs) => ScrollPlan | null = Object.defineProperty(
+  (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan | null => planScroll(el, arg, HIT_TEST_JS),
+  // What a driver sends the page is the function's text: the plan with the hit test written into it. Made from
+  // the two functions' text, so no code is compiled from a string here or in the page (a strict CSP allows it).
+  'toString',
+  { value: () => `(el, arg) => (${planScroll})(el, arg, ${HIT_TEST_JS})` },
+)
