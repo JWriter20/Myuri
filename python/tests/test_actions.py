@@ -95,6 +95,8 @@ class FakeHost:
 
 # The look-again pauses js/test/actions.spec.ts draws for seed 1.
 JS_RETRY_PAUSES = [350, 246, 237]
+# The looks before wheeling a list the page scroll brought into view, as js/test/actions.spec.ts draws them for seeds 1-3.
+JS_LIST_LOOKS = [195, 242, 204]
 
 
 def actions(host, seed=1, **options):
@@ -814,3 +816,41 @@ def test_a_wheel_on_a_small_screen_never_scrolls_a_screen_in_one_event():
         merged += sum(1 for d in wheel_events(FakeHost(), seed) if d / 2 > 300)
     # Without the limit, some events would scroll more than the screen.
     assert merged > 0
+
+
+def _look_before_list_wheel(seed):
+    """ms from the end of the move onto the list to its first wheel, after the page brought it into view."""
+    page = {**BELOW, "deltaY": 300, "scroller": 1}
+    lst = {**BELOW, "deltaY": 200, "isPage": False, "hoverX": 500, "hoverY": 200, "scroller": 0}
+    # Each pass measures twice: to plan, and after the scroll.
+    host = FakeHost(plans=[page, page, lst, lst, IN_VIEW])
+    a = actions(host, seed)
+    a.run(a.click("#t", attempts=1))
+    to_list = next(i for i, c in enumerate(host.calls) if c[0] == "move" and c[1] == 500 and c[2] == 200)
+    wheels = [i for i, c in enumerate(host.calls) if c[0] == "wheel"]
+    assert any(i < to_list for i in wheels)
+    first_to_list = next(i for i in wheels if i > to_list)
+    move_end = [c for c in host.calls[:first_to_list] if c[0] == "move"][-1][3]
+    return host.calls[first_to_list][3] - move_end
+
+
+def test_looks_at_a_list_the_page_scroll_brought_into_view_before_wheeling_it_for_a_drawn_time():
+    # Firefox sends a wheel straight after the move to the page still (applicantpro's State / Province menu).
+    looks = [_look_before_list_wheel(seed) for seed in (1, 2, 3)]
+    assert all(look >= 120 for look in looks)
+    assert len(set(looks)) == len(looks)
+    assert [round(look) for look in looks] == JS_LIST_LOOKS
+
+
+def test_wheels_the_same_scroller_again_without_a_pause():
+    page = {**BELOW, "deltaY": 300, "scroller": 1}
+    nudged = {**page, "hoverX": 641}
+    host = FakeHost(plans=[page, page, nudged, nudged, IN_VIEW])
+    a = actions(host, 1)
+    a.wheel_scale = 1
+    a.run(a.click("#t", attempts=1))
+    second = next(i for i, c in enumerate(host.calls) if c[0] == "move" and c[1] == 641)
+    wheel = next(i for i, c in enumerate(host.calls) if i > second and c[0] == "wheel")
+    move_end = [c for c in host.calls[:wheel] if c[0] == "move"][-1][3]
+    # No look: the wheel follows the move as soon as before (a look is at least 120 ms).
+    assert host.calls[wheel][3] - move_end < 20

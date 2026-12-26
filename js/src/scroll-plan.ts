@@ -11,6 +11,8 @@ export interface ScrollPlan {
   hoverY: number
   /** The chosen scroller is the page (drives wheel-multiplier calibration). */
   isPage: boolean
+  /** Which scroller was chosen: its place among the target's scrollers, innermost 0; -1 for none. */
+  scroller?: number
   /**
    * How far (px) the chosen scroller can still scroll the way of `deltaY`. A
    * scroll that moved the target this far ran into the scroller's limit, so
@@ -435,6 +437,7 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
   let chosenIsPage = false
   let chosenRoom = 0
   let chosenOffset = 0
+  let chosenIndex = -1
   let hoverTop = clearTop
   let hoverBottom = clearBottom
   let hoverLeft = viewLeft + 5
@@ -444,7 +447,7 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
   // anywhere in its own box, so the outer ones only have to show that box (a list cut by the viewport edge).
   let aimTop = elRect.top
   // A scroller showing too little of itself for its wheel step, kept for when no scroller around it can show more.
-  let thin: { node: HTMLElement; aim: number; delta: number; room: number; offset: number; band: [number, number, number, number] } | null = null
+  let thin: { node: HTMLElement; index: number; aim: number; delta: number; room: number; offset: number; band: [number, number, number, number] } | null = null
   const step = arg.step ?? 0
   for (let i = 0; i < steps; i++) {
     const isPageStep = i === chain.length
@@ -485,7 +488,7 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
         const r = scrollerRectOf(node)
         aimTop = Math.min(Math.max(aimTop, r.top), Math.max(r.top, r.bottom - elRect.height))
       }
-      if (bH >= Math.min(elRect.height, 24) + 6) thin = { node, aim, delta: 0, room: 0, offset: 0, band: [bTop, bBottom, bLeft, bRight] }
+      if (bH >= Math.min(elRect.height, 24) + 6) thin = { node, index: i, aim, delta: 0, room: 0, offset: 0, band: [bTop, bBottom, bLeft, bRight] }
       else continue
     }
     const desiredTop = bTop + Math.max(0, bH - elRect.height) * arg.finishPosition
@@ -510,6 +513,7 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
       chosenIsPage = isPageStep
       chosenRoom = delta > 0 ? maxScroll - current : current
       chosenOffset = current
+      chosenIndex = i
       hoverTop = bTop
       hoverBottom = bBottom
       hoverLeft = bLeft
@@ -523,6 +527,7 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
     chosenDelta = thin.delta
     chosenRoom = thin.room
     chosenOffset = thin.offset
+    chosenIndex = thin.index
     ;[hoverTop, hoverBottom, hoverLeft, hoverRight] = thin.band
   }
 
@@ -607,6 +612,7 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
     hoverX,
     hoverY,
     isPage: chosenIsPage,
+    scroller: chosenIndex,
     room: chosenRoom,
     offset: chosenOffset,
     wheelOnly: chosen != null && wheelOnly.includes(chosen),

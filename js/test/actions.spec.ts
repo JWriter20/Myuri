@@ -429,6 +429,43 @@ describe('scroll into view', () => {
     // A first flick probes the wheel; then SCROLL_PASSES passes, of which only the first brought it closer.
     expect(host.kinds().filter((k) => k === 'settle')).toHaveLength(SCROLL_PASSES + 1)
   })
+
+  it('looks at a list the page scroll brought into view before wheeling it, for a drawn time', async () => {
+    // The page brings the list into view, then the list is wheeled to the row (Firefox sends a wheel straight after
+    // the move to the page still: applicantpro's State / Province menu).
+    const page = { ...below, deltaY: 300, scroller: 1 }
+    const list = { ...below, deltaY: 200, isPage: false, hoverX: 500, hoverY: 200, scroller: 0 }
+    const looks = await Promise.all([1, 2, 3].map(async (seed) => {
+      // Each pass measures twice: to plan, and after the scroll.
+      const host = new FakeHost([page, page, list, list, inView])
+      await actions(host, seed).click('#t', { attempts: 1 })
+      const wheels = host.calls.flatMap((c, i) => (c[0] === 'wheel' ? [i] : []))
+      const toList = host.calls.findIndex((c) => c[0] === 'move' && c[1] === 500 && c[2] === 200)
+      const lastToPage = wheels.filter((i) => i < toList).at(-1)!
+      const firstToList = wheels.find((i) => i > toList)!
+      expect(lastToPage).toBeLessThan(toList)
+      // The pause is from the end of the move onto the list to its first wheel.
+      const moveEnd = host.calls.slice(0, firstToList).filter((c) => c[0] === 'move').at(-1)![3] as number
+      return (host.calls[firstToList][3] as number) - moveEnd
+    }))
+    for (const look of looks) expect(look).toBeGreaterThanOrEqual(120)
+    // Mirrored in python/tests/test_actions.py.
+    expect(looks.map(Math.round)).toEqual([195, 242, 204])
+    expect(new Set(looks).size).toBe(looks.length)
+  })
+
+  it('wheels the same scroller again without a pause', async () => {
+    const page = { ...below, deltaY: 300, scroller: 1 }
+    const host = new FakeHost([page, page, { ...page, hoverX: 641 }, { ...page, hoverX: 641 }, inView])
+    const a = actions(host, 1)
+    a.wheelScale = 1
+    await a.click('#t', { attempts: 1 })
+    const second = host.calls.findIndex((c) => c[0] === 'move' && c[1] === 641)
+    const wheel = host.calls.findIndex((c, i) => i > second && c[0] === 'wheel')
+    const moveEnd = host.calls.slice(0, wheel).filter((c) => c[0] === 'move').at(-1)![3]
+    // No look: the wheel follows the move as soon as before (a look is at least 120 ms).
+    expect((host.calls[wheel][3] as number) - (moveEnd as number)).toBeLessThan(20)
+  })
 })
 
 describe('wheel calibration', () => {

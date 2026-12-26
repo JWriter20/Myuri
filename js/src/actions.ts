@@ -153,6 +153,8 @@ export class Missed extends Error {
 export type Measured = ScrollPlan & {
   /** The target is in a frame, out of view, and no wheel in its window or one around it scrolls it into view. */
   cutOff?: boolean
+  /** The frame around the target whose window's scroller was chosen, outermost 0; none for the target's own window. */
+  window?: number
 }
 
 /** Why a click misses a target that is `cutOff` with nothing of it showing. */
@@ -478,7 +480,7 @@ export class Actions<T = unknown> {
       if (narrow) continue
       const outer = await this.host.evaluate<ScrollPlanArgs, ScrollPlan | null>(frame, SCROLL_PLAN_JS, args(x, y, around[i - 1], part))
       if (outer && !outer.inView && Math.abs(outer.deltaY) >= 1)
-        return { ...plan, deltaY: outer.deltaY, hoverX: outer.hoverX + x, hoverY: outer.hoverY + y, isPage: outer.isPage, room: outer.room, wheelOnly: outer.wheelOnly, offset: outer.offset }
+        return { ...plan, deltaY: outer.deltaY, hoverX: outer.hoverX + x, hoverY: outer.hoverY + y, isPage: outer.isPage, scroller: outer.scroller, window: i, room: outer.room, wheelOnly: outer.wheelOnly, offset: outer.offset }
     }
     // Cut off: a frame's window leaves no part of the target to press, or what
     // is around a frame clips it where the page itself would show it.
@@ -669,6 +671,7 @@ export class Actions<T = unknown> {
   protected async defaultIntoView(target: T): Promise<void> {
     let probed = false
     let closest = Infinity
+    let wheeled: string | null = null
     for (let idle = 0, passes = 0; passes < SCROLL_PASSES_MAX; passes++) {
       const plan = await this.measure(target)
       if (!plan || plan.inView || Math.abs(plan.deltaY) < 1) return
@@ -679,6 +682,12 @@ export class Actions<T = unknown> {
       closest = Math.min(closest, distance)
       // Over the scroller the plan chose, so the wheel scrolls it.
       await this.part('move', [plan.hoverX, plan.hoverY])
+      // A scroller other than the one the last pass wheeled, which that scroll brought into view: the person looks
+      // at it before turning the wheel over it. A wheel straight after the move would still go to the last scroller
+      // (Firefox keeps a wheel transaction on it until the pointer has rested on the new one).
+      const scroller = `${plan.window ?? ''}:${plan.scroller}`
+      if (wheeled != null && scroller !== wheeled) await this.wait(retryPauseMs(this.rng))
+      wheeled = scroller
       const probe: boolean = !probed && this.wheelScale == null && Math.abs(plan.deltaY) > WHEEL_PROBE.minPx
       probed ||= probe
       this.wheelSent = NaN

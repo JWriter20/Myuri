@@ -479,7 +479,7 @@ class Actions:
             if outer is not None and not outer["inView"] and abs(outer["deltaY"]) >= 1:
                 plan.update(
                     deltaY=outer["deltaY"], hoverX=outer["hoverX"] + x, hoverY=outer["hoverY"] + y,
-                    isPage=outer["isPage"], room=outer.get("room"),
+                    isPage=outer["isPage"], scroller=outer.get("scroller"), window=i, room=outer.get("room"),
                     wheelOnly=outer.get("wheelOnly", False), offset=outer.get("offset"))
                 return plan
         if narrow:
@@ -681,6 +681,7 @@ class Actions:
         probed = False
         closest = math.inf
         idle = 0
+        wheeled: Optional[str] = None
         for _ in range(SCROLL_PASSES_MAX):
             plan = yield from self.measure(target)
             if plan is None or plan["inView"] or abs(plan["deltaY"]) < 1:
@@ -695,6 +696,14 @@ class Actions:
             closest = min(closest, distance)
             # Over the scroller the plan chose, so the wheel scrolls it.
             yield from self._part("move", plan["hoverX"], plan["hoverY"])
+            # A scroller other than the one the last pass wheeled, which that scroll brought into view: the person
+            # looks at it before turning the wheel over it. A wheel straight after the move would still go to the last
+            # scroller (Firefox keeps a wheel transaction on it until the pointer has rested on the new one).
+            window = plan.get("window")
+            scroller = f"{'' if window is None else window}:{plan.get('scroller')}"
+            if wheeled is not None and scroller != wheeled:
+                yield from self._wait(retry_pause_ms(self.rng))
+            wheeled = scroller
             probe = not probed and self.wheel_scale is None and abs(plan["deltaY"]) > WHEEL_PROBE["min_px"]
             probed = probed or probe
             self._wheel_sent = math.nan
