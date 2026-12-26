@@ -33,7 +33,7 @@ import { getRandomBoxPoint, shouldOvershoot } from './geometry.js'
 import type { BoundingBox, Vector } from './math.js'
 import { retryPauseMs } from './motion/click-model.js'
 import { FRAME_VIEW_JS, type FrameView, HIT_TEST_JS, type HitTestArgs, SETTLE_JS, type SettleArgs } from './page-functions.js'
-import { CLICK_RUN_MS, type KeyStep, moveWith, planClick, planPoint, planPress, planType, wheelSteps, wheelStyleFor, type WheelSpec, type WheelStep } from './plan.js'
+import { CLICK_RUN_MS, type KeyStep, MIN_TRACKPAD_DELTA, moveWith, planClick, planPoint, planPress, planType, wheelSteps, wheelStyleFor, type WheelSpec, type WheelStep } from './plan.js'
 import type { Rng } from './rng.js'
 import { SCROLL_EDGE, SCROLL_PAD, SCROLL_PLAN_JS, type ScrollPlan, type ScrollPlanArgs } from './scroll-plan.js'
 import { type DeepPartial, type MyuriSettings, resolveSettings } from './settings.js'
@@ -439,11 +439,13 @@ export class Actions<T = unknown> {
     const here = await this.here()
     const [width, height] = await this.host.viewport()
     const around = await this.around(target, { x: 0, y: 0, width, height })
+    const step = this.wheelStep()
     // A plan in the window at (x, y) on the page, which is that of the frame `of`.
     const args = (x: number, y: number, of?: Around<T>, part?: BoundingBox): ScrollPlanArgs => ({
       finishPosition: this.finishPosition,
       pad: SCROLL_PAD,
       edge: SCROLL_EDGE,
+      step,
       fromX: here.x - x,
       fromY: here.y - y,
       page: { x: -x, y: -y, width, height },
@@ -744,6 +746,13 @@ export class Actions<T = unknown> {
       speedFactor: this.speedFactor,
       strokeScale: this.wheelScale ?? 1,
     }
+  }
+
+  /** Page px the least wheel event moves: a notch, a line on macOS, or a trackpad's least delta. */
+  protected wheelStep(): number {
+    const { style, pxPerLine, pxPerNotch } = this.settings.scroll.wheel
+    const unit = this.device === 'mouse' ? (style === 'macos' ? pxPerLine : pxPerNotch) : MIN_TRACKPAD_DELTA
+    return unit / (this.wheelScale ?? 1)
   }
 
   /**

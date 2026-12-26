@@ -78,6 +78,13 @@ export interface ScrollPlanArgs {
    * wheel over it moved nothing, so it has none.
    */
   lists?: boolean
+  /**
+   * Page px one wheel event moves at least: a notch, a line or a trackpad's
+   * least delta. A scroller showing too little of itself to place the target
+   * at that step is brought into view by the scrollers around it first.
+   * Default 0.
+   */
+  step?: number
 }
 
 /**
@@ -436,6 +443,9 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
   // Where the target can sit for the outer scrollers: a scroller skipped for its small band will bring the target
   // anywhere in its own box, so the outer ones only have to show that box (a list cut by the viewport edge).
   let aimTop = elRect.top
+  // A scroller showing too little of itself for its wheel step, kept for when no scroller around it can show more.
+  let thin: { node: HTMLElement; aim: number; delta: number; room: number; offset: number; band: [number, number, number, number] } | null = null
+  const step = arg.step ?? 0
   for (let i = 0; i < steps; i++) {
     const isPageStep = i === chain.length
     const node = isPageStep ? (document.documentElement as HTMLElement) : chain[i]
@@ -449,22 +459,34 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
       bBottom = Math.min(bBottom, r.bottom)
       bLeft = Math.max(bLeft, r.left)
       bRight = Math.min(bRight, r.right)
+    }
+    // The most of the scroller the scrollers around it can show: its own height, cut to theirs and the clear band.
+    let fullH = clearBottom - clearTop
+    if (!isPageStep) {
+      fullH = Math.min(fullH, scrollerRectOf(node).height)
       for (let j = i + 1; j < chain.length; j++) {
         const outer = scrollerRectOf(chain[j])
         bTop = Math.max(bTop, outer.top)
         bBottom = Math.min(bBottom, outer.bottom)
         bLeft = Math.max(bLeft, outer.left)
         bRight = Math.min(bRight, outer.right)
+        fullH = Math.min(fullH, outer.height)
       }
     }
     const bH = bBottom - bTop
-    // A band too small to ever show the target can't help — skip outward.
-    if (bH < Math.min(elRect.height, 24) + 6) {
+    // A band too small to ever show the target can't help — skip outward. Nor
+    // can one that shows too little of its scroller to place the target at a
+    // wheel step when the scrollers around it can show more: a person scrolls
+    // the list into view, then wheels it.
+    const tooThin = !isPageStep && bH < Math.min(elRect.height + step, fullH) - 1
+    if (bH < Math.min(elRect.height, 24) + 6 || (tooThin && !thin)) {
+      const aim = aimTop
       if (!isPageStep) {
         const r = scrollerRectOf(node)
         aimTop = Math.min(Math.max(aimTop, r.top), Math.max(r.top, r.bottom - elRect.height))
       }
-      continue
+      if (bH >= Math.min(elRect.height, 24) + 6) thin = { node, aim, delta: 0, room: 0, offset: 0, band: [bTop, bBottom, bLeft, bRight] }
+      else continue
     }
     const desiredTop = bTop + Math.max(0, bH - elRect.height) * arg.finishPosition
     // An iframe doc root scrolls through its own window (Gecko reports
@@ -476,8 +498,12 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
       : frameWin
         ? Math.max(0, node.scrollHeight - frameWin.innerHeight)
         : Math.max(0, node.scrollHeight - node.clientHeight)
-    const target = Math.max(0, Math.min(current + (aimTop - desiredTop), maxScroll))
+    const target = Math.max(0, Math.min(current + (thin?.node === node ? thin.aim : aimTop) - desiredTop, maxScroll))
     const delta = target - current
+    if (thin?.node === node) {
+      thin = { ...thin, delta, room: delta > 0 ? maxScroll - current : current, offset: current }
+      continue
+    }
     if (Math.abs(delta) >= 1) {
       chosen = node
       chosenDelta = delta
@@ -490,6 +516,14 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
       hoverRight = bRight
       break
     }
+  }
+  if (!chosen && thin && Math.abs(thin.delta) >= 1) {
+    // Nothing around the thin scroller shows more of it: it is wheeled where it shows.
+    chosen = thin.node
+    chosenDelta = thin.delta
+    chosenRoom = thin.room
+    chosenOffset = thin.offset
+    ;[hoverTop, hoverBottom, hoverLeft, hoverRight] = thin.band
   }
 
   // Hover: the NEAREST point to the cursor from which a wheel actually
