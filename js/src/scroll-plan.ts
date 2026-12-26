@@ -346,17 +346,27 @@ export const SCROLL_PLAN_JS = (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan
 
   // Clear band: the viewport minus pinned bars, probed at the target's
   // column. Iterates a few levels for stacked bars (banner over header).
+  // A bar cuts the band only where it is drawn over the target: one the target
+  // is painted above where they overlap (a fixed popup opened over the page's
+  // pinned header) leaves the band as it is, and so do the bars beyond it.
   let clearTop = padTop
   let clearBottom = padBottom
   const probeX = Math.min(Math.max(elRect.left + elRect.width / 2, viewLeft + 5), viewRight - 5)
+  const beneathTarget = (r: { top: number; bottom: number }): boolean => {
+    const top = Math.max(r.top, elRect.top)
+    const bottom = Math.min(r.bottom, elRect.bottom)
+    if (bottom - top < 1) return false
+    const hit = hitAtPoint(probeX, Math.round((top + bottom) / 2))
+    return !!hit && (hit === el || containsDeep(el, hit))
+  }
   for (let i = 0; i < 4; i++) {
     const r = pinnedRectAt(probeX, clearTop + 1)
-    if (r && r.bottom > clearTop) clearTop = Math.min(r.bottom + 2, viewBottom)
+    if (r && r.bottom > clearTop && !beneathTarget(r)) clearTop = Math.min(r.bottom + 2, viewBottom)
     else break
   }
   for (let i = 0; i < 4; i++) {
     const r = pinnedRectAt(probeX, clearBottom - 1)
-    if (r && r.top < clearBottom) clearBottom = Math.max(r.top - 2, viewTop)
+    if (r && r.top < clearBottom && !beneathTarget(r)) clearBottom = Math.max(r.top - 2, viewTop)
     else break
   }
   if (clearBottom - clearTop < 40) {
