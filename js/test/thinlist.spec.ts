@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { existsSync } from 'node:fs'
 import { chromium, type Browser, type Page } from 'playwright-core'
 import { createCursor, type Driver } from '../src/index.js'
+import { SCROLL_EDGE, SCROLL_PAD, SCROLL_PLAN_JS, type ScrollPlan, type ScrollPlanArgs } from '../src/scroll-plan.js'
 import { fromPlaywright } from '../src/drivers/index.js'
 
 const hasChromium = (() => {
@@ -66,6 +67,46 @@ describe.skipIf(!hasChromium)('a row of a list showing a thin strip above the vi
     expect(await page.title()).toBe('clicked 5')
     expect(wheels).toEqual([])
     expect(await page.evaluate(() => [scrollY, document.getElementById('menu')!.scrollTop])).toEqual([0, 0])
+    await page.close()
+  })
+
+  const plan = async (page: Page, selector: string, extra: Partial<ScrollPlanArgs> = {}): Promise<ScrollPlan> => {
+    const handle = await page.$(selector)
+    const args: ScrollPlanArgs = { finishPosition: 0.5, pad: SCROLL_PAD, edge: SCROLL_EDGE, fromX: 640, fromY: 400, ...extra }
+    return (await handle!.evaluate(SCROLL_PLAN_JS as unknown as (el: Element, a: ScrollPlanArgs) => ScrollPlan, args))!
+  }
+
+  it('without a wheel step, wheels the list where it shows, as before', async () => {
+    // 50px of the list shows; its 200px row is below that.
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+    await page.setContent(`<!doctype html><body style="margin:0;height:3000px">
+      <div id="list" style="position:absolute;top:730px;left:400px;width:200px;height:300px;overflow-y:auto">
+        <div style="height:100px"></div><div id="tall" style="height:200px">tall</div><div style="height:400px"></div>
+      </div></body>`)
+    const p = await plan(page, '#tall')
+    expect(p.isPage).toBe(false)
+    expect(p.deltaY).toBeGreaterThan(0)
+    // With the step, the page shows more of the list first.
+    expect((await plan(page, '#tall', { step: 100 })).isPage).toBe(true)
+    await page.close()
+  })
+
+  it('tells the page from a list that hides its overflow once the list no longer cuts the target off', async () => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+    await page.setContent(`<!doctype html><body style="margin:0;height:3000px">
+      <div id="list" style="position:absolute;top:650px;left:400px;width:200px;height:200px;overflow:hidden">
+        <div style="height:500px"></div><div id="row" style="height:37px">row</div><div style="height:500px"></div>
+      </div></body>`)
+    // The list cuts the row off: the list is the scroller.
+    const list = await plan(page, '#row')
+    expect(list.isPage).toBe(false)
+    expect(list.wheelOnly).toBe(true)
+    // Its handler scrolled the row inside it, below the viewport's clear band: now only the page can move it.
+    await page.evaluate(() => (document.getElementById('list')!.scrollTop = 360))
+    const pageStep = await plan(page, '#row')
+    expect(pageStep.isPage).toBe(true)
+    expect(pageStep.scroller).toBe('page')
+    expect(list.scroller).not.toBe(pageStep.scroller)
     await page.close()
   })
 })

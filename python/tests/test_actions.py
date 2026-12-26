@@ -820,8 +820,8 @@ def test_a_wheel_on_a_small_screen_never_scrolls_a_screen_in_one_event():
 
 def _look_before_list_wheel(seed):
     """ms from the end of the move onto the list to its first wheel, after the page brought it into view."""
-    page = {**BELOW, "deltaY": 300, "scroller": 1}
-    lst = {**BELOW, "deltaY": 200, "isPage": False, "hoverX": 500, "hoverY": 200, "scroller": 0}
+    page = {**BELOW, "deltaY": 300, "scroller": "page"}
+    lst = {**BELOW, "deltaY": 200, "isPage": False, "hoverX": 500, "hoverY": 200, "scroller": "0/1/2"}
     # Each pass measures twice: to plan, and after the scroll.
     host = FakeHost(plans=[page, page, lst, lst, IN_VIEW])
     a = actions(host, seed)
@@ -843,7 +843,7 @@ def test_looks_at_a_list_the_page_scroll_brought_into_view_before_wheeling_it_fo
 
 
 def test_wheels_the_same_scroller_again_without_a_pause():
-    page = {**BELOW, "deltaY": 300, "scroller": 1}
+    page = {**BELOW, "deltaY": 300, "scroller": "page"}
     nudged = {**page, "hoverX": 641}
     host = FakeHost(plans=[page, page, nudged, nudged, IN_VIEW])
     a = actions(host, 1)

@@ -433,8 +433,8 @@ describe('scroll into view', () => {
   it('looks at a list the page scroll brought into view before wheeling it, for a drawn time', async () => {
     // The page brings the list into view, then the list is wheeled to the row (Firefox sends a wheel straight after
     // the move to the page still: applicantpro's State / Province menu).
-    const page = { ...below, deltaY: 300, scroller: 1 }
-    const list = { ...below, deltaY: 200, isPage: false, hoverX: 500, hoverY: 200, scroller: 0 }
+    const page = { ...below, deltaY: 300, scroller: 'page' }
+    const list = { ...below, deltaY: 200, isPage: false, hoverX: 500, hoverY: 200, scroller: '0/1/2' }
     const looks = await Promise.all([1, 2, 3].map(async (seed) => {
       // Each pass measures twice: to plan, and after the scroll.
       const host = new FakeHost([page, page, list, list, inView])
@@ -455,7 +455,7 @@ describe('scroll into view', () => {
   })
 
   it('wheels the same scroller again without a pause', async () => {
-    const page = { ...below, deltaY: 300, scroller: 1 }
+    const page = { ...below, deltaY: 300, scroller: 'page' }
     const host = new FakeHost([page, page, { ...page, hoverX: 641 }, { ...page, hoverX: 641 }, inView])
     const a = actions(host, 1)
     a.wheelScale = 1

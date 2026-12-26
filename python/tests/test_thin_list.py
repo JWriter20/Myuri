@@ -11,6 +11,7 @@ playwright = pytest.importorskip("playwright.async_api")
 
 from myuri import ClickOptions, Vector, create_cursor  # noqa: E402
 from myuri.drivers import from_playwright  # noqa: E402
+from myuri.page_functions import SCROLL_EDGE, SCROLL_PAD, SCROLL_PLAN_JS  # noqa: E402
 
 # Camoucat turns each wheel event into whole notches, 132 px each: a scroll is placed only to within a notch.
 NOTCH = 132
@@ -82,3 +83,45 @@ async def test_a_row_already_in_view_is_clicked_without_a_wheel(page):
     assert await page.title() == "clicked 5"
     assert wheels == []
     assert await page.evaluate("() => [scrollY, document.getElementById('menu').scrollTop]") == [0, 0]
+
+
+async def plan(page, selector, **extra):
+    handle = await page.query_selector(selector)
+    args = {"finishPosition": 0.5, "pad": SCROLL_PAD, "edge": SCROLL_EDGE, "fromX": 640, "fromY": 400, **extra}
+    return await handle.evaluate(SCROLL_PLAN_JS, args)
+
+
+@pytest.mark.asyncio
+async def test_without_a_wheel_step_wheels_the_list_where_it_shows_as_before(page):
+    # 50px of the list shows; its 200px row is below that.
+    await page.set_content(
+        '<!doctype html><body style="margin:0;height:3000px">'
+        '<div id="list" style="position:absolute;top:730px;left:400px;width:200px;height:300px;overflow-y:auto">'
+        '<div style="height:100px"></div><div id="tall" style="height:200px">tall</div><div style="height:400px"></div>'
+        "</div></body>"
+    )
+    p = await plan(page, "#tall")
+    assert p["isPage"] is False
+    assert p["deltaY"] > 0
+    # With the step, the page shows more of the list first.
+    assert (await plan(page, "#tall", step=100))["isPage"] is True
+
+
+@pytest.mark.asyncio
+async def test_tells_the_page_from_a_list_that_hides_its_overflow_once_the_list_no_longer_cuts_the_target_off(page):
+    await page.set_content(
+        '<!doctype html><body style="margin:0;height:3000px">'
+        '<div id="list" style="position:absolute;top:650px;left:400px;width:200px;height:200px;overflow:hidden">'
+        '<div style="height:500px"></div><div id="row" style="height:37px">row</div><div style="height:500px"></div>'
+        "</div></body>"
+    )
+    # The list cuts the row off: the list is the scroller.
+    in_list = await plan(page, "#row")
+    assert in_list["isPage"] is False
+    assert in_list["wheelOnly"] is True
+    # Its handler scrolled the row inside it, below the viewport's clear band: now only the page can move it.
+    await page.evaluate("() => { document.getElementById('list').scrollTop = 360 }")
+    page_step = await plan(page, "#row")
+    assert page_step["isPage"] is True
+    assert page_step["scroller"] == "page"
+    assert in_list["scroller"] != page_step["scroller"]
