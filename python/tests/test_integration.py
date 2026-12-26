@@ -54,8 +54,8 @@ class FakeDriver(Driver):
         self.calls.append(("press", key))
 
     async def evaluate(self, js, arg=None):
-        if js == FIELD_TEXT_JS:  # the typer's reading
-            return self.field_value
+        if js == FIELD_TEXT_JS:  # the typer's reading, with the focused element's place when asked
+            return {"key": "0", "text": self.field_value} if arg else self.field_value
         if js == FOCUSED_FIELD_JS:
             return {
                 "box": dict(RECT),

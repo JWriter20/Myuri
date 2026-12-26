@@ -7,6 +7,7 @@ import pytest
 
 from myuri.cursor import Cursor
 from myuri.drivers import Driver
+from myuri.drivers.base import define_driver
 from myuri.rng import make_rng
 from myuri.typing_engine.markov import MarkovTyper
 from myuri.typing_engine.timing import (
@@ -18,7 +19,7 @@ from myuri.typing_engine.timing import (
     strokes_for_text,
 )
 from myuri.typing_engine.field_check import field_holds, repair_of
-from myuri.typing_engine.typer import HumanTyper, TypingMismatch
+from myuri.typing_engine.typer import FieldReading, HumanTyper, TypingMismatch
 
 PARAGRAPH = (
     "Hello Sarah, thanks for getting back to me so quickly. I have attached the "
@@ -568,6 +569,147 @@ class MaskedField:
 
     async def text(self):
         return self.shown()
+
+
+class FocusedPage:
+    """One-character boxes that each pass the focus on once they hold a character (a code entry), or, with ``thief``, a single
+    field the page takes the focus from after the nth keydown or insert (with ``steal``, after the nth reading of the field).
+    Keys and inserted text go to the focused element, as in a browser."""
+
+    def __init__(self, boxes, thief=0, lose=0, steal=0):
+        self.boxes, self.thief, self.lose, self.steal = boxes, thief, lose, steal
+        # One slot more, for the element that takes the focus.
+        self.fields = [""] * (boxes + 1)
+        self.focus = 0
+        self.downs = 0
+        self.reads = 0
+        self.keys = []
+
+    async def down(self, key):
+        if key != "Shift":
+            self._key(key)
+
+    async def insert_text(self, text):
+        self._key(text)
+
+    def _key(self, key):
+        self.keys.append((key, self.focus))
+        self.downs += 1
+        if self.downs != self.lose:
+            if key == "Backspace":
+                self.fields[self.focus] = self.fields[self.focus][:-1]
+            elif len(key) == 1:
+                self.fields[self.focus] += key
+                if self.boxes > 1 and self.focus < self.boxes - 1:
+                    self.focus += 1
+        if self.downs == self.thief:
+            self.focus = self.boxes
+
+    async def up(self, key):
+        pass
+
+    async def text(self):
+        return self.fields[self.focus]
+
+    async def field(self):
+        read = FieldReading(str(self.focus), self.fields[self.focus])
+        self.reads += 1
+        if self.reads == self.steal:
+            self.focus = self.boxes
+        return read
+
+
+def test_boxes_that_pass_the_focus_on_get_the_whole_code_and_no_key_more():
+    page = FocusedPage(8)
+    result = asyncio.run(HumanTyper(page, mistake_multiplier=0, rng=make_rng(3), clock=VirtualClock()).type("H4FTZIW7"))
+    assert "".join(page.fields) == "H4FTZIW7"
+    assert [k for k, _ in page.keys] == list("H4FTZIW7")
+    assert (result.verified, result.reason) == (False, "focus moved")
+
+
+def test_a_key_a_single_field_lost_is_still_retyped():
+    page = FocusedPage(1, lose=3)
+    result = asyncio.run(HumanTyper(page, mistake_multiplier=0, rng=make_rng(4), clock=VirtualClock()).type("Synthetic"))
+    assert page.fields[0] == "Synthetic"
+    assert result.verified
+
+
+def test_no_fix_goes_into_an_element_that_took_the_focus():
+    # The first key is lost, then the page moves the focus: the fix that key needs would land in the other element.
+    page = FocusedPage(1, lose=1, thief=4)
+    result = asyncio.run(HumanTyper(page, mistake_multiplier=0, rng=make_rng(4), clock=VirtualClock()).type("Synthetic"))
+    assert [k for k, at in page.keys if at != 0] == list("hetic")
+    assert (result.verified, result.reason) == (False, "focus moved")
+
+
+def test_not_even_the_first_key_of_a_fix_goes_into_an_element_that_took_the_focus():
+    # A key is lost; the page takes the focus right after the reading that finds it missing, before the fix's first Backspace.
+    page = FocusedPage(1, lose=3, steal=2)
+    result = asyncio.run(HumanTyper(page, mistake_multiplier=0, rng=make_rng(4), clock=VirtualClock()).type("Synthetic"))
+    assert [k for k, at in page.keys if at != 0] == []
+    assert page.fields[1] == ""
+    assert (result.verified, result.reason) == (False, "focus moved")
+
+
+def test_no_inserted_key_of_a_fix_goes_into_an_element_that_took_the_focus():
+    # No US key types these: the fix retypes them as inserts. The page takes the focus after the fix's first insert.
+    page = FocusedPage(1, lose=2, thief=7)
+    result = asyncio.run(HumanTyper(page, mistake_multiplier=0, rng=make_rng(4), clock=VirtualClock()).type("éèêë"))
+    assert [k for k, _ in page.keys] == ["é", "è", "ê", "ë", "Backspace", "Backspace", "è"]
+    assert page.fields == ["éè", ""]
+    assert (result.verified, result.reason) == (False, "focus moved")
+
+
+class _OwnReaderDriver(Driver):
+    """Reads the field its own way (an overridden ``field_text``), never through ``FIELD_TEXT_JS``."""
+
+    def __init__(self, texts):
+        self.texts = list(texts)
+
+    async def move(self, x, y):
+        pass
+
+    async def click(self, button="left", click_count=1, hold_ms=None):
+        pass
+
+    async def down(self, key):
+        pass
+
+    async def up(self, key):
+        pass
+
+    async def wheel(self, delta_x, delta_y):
+        pass
+
+    async def press(self, key, delay=None):
+        pass
+
+    async def evaluate(self, js, arg=None):
+        raise AssertionError("reads its own way")
+
+    async def field_text(self):
+        return self.texts.pop(0)
+
+
+def test_a_drivers_own_field_text_is_its_field_reading_even_when_null():
+    # It cannot tell nothing focused from a field it cannot read: the same key either way, so the typer keeps checking it.
+    async def run(driver):
+        return [await driver.field() for _ in range(3)]
+
+    expected = [FieldReading("", "ab"), FieldReading("", None), FieldReading("", "abc")]
+    assert asyncio.run(run(_OwnReaderDriver(["ab", None, "abc"]))) == expected
+    texts = ["ab", None, "abc"]
+
+    async def own():
+        return texts.pop(0)
+
+    async def nothing(*_):
+        raise AssertionError("reads its own way")
+
+    functions = define_driver(
+        move=nothing, click=nothing, down=nothing, up=nothing, wheel=nothing, press=nothing, evaluate=nothing, field_text=own,
+    )
+    assert asyncio.run(run(functions)) == expected
 
 
 def test_a_key_the_page_lost_is_retyped():

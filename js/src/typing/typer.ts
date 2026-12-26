@@ -55,6 +55,17 @@ export interface TyperInput {
    * it, corrections work from what the field holds (see the module doc).
    */
   text?(): Promise<string | null>
+  /**
+   * The focused element's place and text (see {@link FieldReading}). With it, the typer checks and fixes only the field it began
+   * typing in: once the focus is elsewhere (a code box that moves it to the next), it sends the rest of its keys and fixes nothing.
+   */
+  field?(): Promise<FieldReading | null>
+}
+
+/** Where the focus is (`key`, the same for the same element) and that element's text (null when it is no text field). */
+export interface FieldReading {
+  key: string
+  text: string | null
 }
 
 /** Time source for playing the timeline. Inject a virtual one in tests. */
@@ -127,6 +138,8 @@ export function planTyping(text: string, mistakeMultiplier: number, rng: Rng, ti
 interface Fix {
   strokes: Stroke[]
   end: number
+  /** Checks before the fix's own strokes, by stroke. */
+  checks?: Map<number, () => Promise<Fix | null>>
 }
 
 /** Code points of `text`. */
@@ -202,7 +215,24 @@ export class HumanTyper {
     if (!text) return { verified: true }
     const { strokes, actions, downAt } = planTyping(text, this.mistakeMultiplier, this.rng, this.timing)
     const skip = unreadable(text)
-    const base = skip || !this.input.text ? null : ((await this.input.text()) ?? null)
+    const readable = !!(this.input.field || this.input.text)
+    // The field it begins in is the only one it reads or fixes: once the focus has left it, nothing more is read.
+    let key: string | undefined
+    let moved = false
+    const read = async (): Promise<string | null> => {
+      if (moved) return null
+      if (!this.input.field) return (await this.input.text?.()) ?? null
+      const now = await this.input.field()
+      if (key === undefined) key = now?.key
+      else if (now?.key !== key) moved = true
+      return moved ? null : (now?.text ?? null)
+    }
+    const base = skip || !readable ? null : await read()
+    // Before each key of a fix, the focus is checked: none goes into another element.
+    const guard = (n: number) => new Map(Array.from({ length: n }, (_, i) => [i, async () => {
+      await read()
+      return moved ? { strokes: [], end: n } : null
+    }] as const))
     // What the field holds after each stroke, as the typist means it.
     const shown: string[] = []
     for (const s of strokes) shown.push(s.char === '' ? points(shown.at(-1) ?? '').slice(0, -1).join('') : (shown.at(-1) ?? '') + s.char)
@@ -214,9 +244,10 @@ export class HumanTyper {
         let end = i
         while (end + 1 < strokes.length && strokes[end + 1].char === '') end++
         checks.set(i, async () => {
-          const actual = (await this.input.text!()) ?? null
+          const actual = await read()
           if (actual === null || fieldHolds(actual, base + (shown[i - 1] ?? ''))) return null
-          return { strokes: this.repairStrokes(actual, base + (shown[end] ?? '')), end }
+          const strokes = this.repairStrokes(actual, base + (shown[end] ?? ''))
+          return { strokes, end, checks: guard(strokes.length) }
         })
       })
     }
@@ -236,17 +267,18 @@ export class HumanTyper {
       checks,
     )
     if (skip) return { verified: false, reason: skip }
-    if (base === null) return { verified: false, reason: this.input.text ? 'no text field has the focus that the page lets myuri read' : 'the input gives no way to read the field' }
+    if (base === null) return { verified: false, reason: readable ? 'no text field has the focus that the page lets myuri read' : 'the input gives no way to read the field' }
     // At the end, as a person looks over the field: any difference is fixed.
     const wanted = base + text
     for (let round = 0; ; round++) {
-      const actual = (await this.input.text!()) ?? null
+      const actual = await read()
+      if (moved) return { verified: false, reason: 'focus moved' }
       if (actual === null) return { verified: false, reason: 'the field lost the focus while it was typed in' }
       if (fieldHolds(actual, wanted)) return { verified: true }
       if (round === FIELD_REPAIRS_MAX) throw new TypingMismatch(points(actual).length, points(wanted).length)
       const { backspaces, retype } = repairOf(actual, wanted)
       const strokes = backspaces > 0 ? Array.from({ length: backspaces }, () => ({ key: 'Backspace' })) : points(retype).map(charToStroke)
-      await this.play(this.timing.plan(strokes, charToStroke(points(text).at(-1)!)).actions, this.fixActions())
+      await this.play(this.timing.plan(strokes, charToStroke(points(text).at(-1)!)).actions, this.fixActions(), guard(strokes.length))
     }
   }
 
@@ -271,7 +303,7 @@ export class HumanTyper {
   /**
    * Play a timeline on the absolute clock. Keys are sent without waiting for
    * the page to handle the last; text, the field's reading and the end wait
-   * for them. `checks`, by stroke, run before its keydown once the keys before
+   * for them. `checks`, by stroke, run before its keydown (or insert) once the keys before
    * it are handled; one may give the strokes to play in place of it up to their
    * `end` stroke. If the input throws,
    * every key still held is released before the error propagates.
@@ -307,7 +339,7 @@ export class HumanTyper {
       for (const a of actions) {
         failed()
         if (a.stroke !== undefined && a.stroke <= skipTo) continue
-        const check = a.type === 'down' && a.stroke !== undefined ? checks?.get(a.stroke) : undefined
+        const check = a.type !== 'up' && a.stroke !== undefined ? checks?.get(a.stroke) : undefined
         if (check) {
           checks!.delete(a.stroke!)
           // At the time the stroke is due: the reading is part of the pause before it.
@@ -321,7 +353,7 @@ export class HumanTyper {
             for (const key of held) send(this.input.up(key))
             held.clear()
             await handled()
-            await this.play(this.timing.plan(fix.strokes).actions, this.fixActions())
+            await this.play(this.timing.plan(fix.strokes).actions, this.fixActions(), fix.checks)
             skipTo = fix.end
             const last = Math.max(...actions.filter((b) => b.stroke !== undefined && b.stroke <= skipTo).map((b) => b.at))
             start = this.clock.now() - last

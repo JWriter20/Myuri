@@ -13,9 +13,12 @@ from __future__ import annotations
 
 import inspect
 from abc import ABC, abstractmethod
-from typing import Any, Awaitable, Callable, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
 
 from ..target_os import primary_modifier
+
+if TYPE_CHECKING:
+    from ..typing_engine.typer import FieldReading
 
 # Deep in-page snippet used by the default clipboard implementation.
 _SET_CLIPBOARD_JS = """
@@ -91,6 +94,14 @@ class Driver(ABC):
         text = await self.evaluate(FIELD_TEXT_JS, None)
         return text if isinstance(text, str) else None
 
+    async def field(self) -> Optional[FieldReading]:
+        """The focused element's place and text (``FIELD_TEXT_JS`` with ``{"key": True}``), or None when nothing has the focus
+        or it cannot be read. The typer checks its field by it. Read as ``field_text`` is: a driver with a ``field_text`` of its
+        own gets ``FieldReading("", text)`` with that text, None or not."""
+        if type(self).field_text is not Driver.field_text:
+            return await _own_field(self)
+        return await _keyed_field(self)
+
     async def set_clipboard(self, text: str) -> None:
         await self.evaluate(_SET_CLIPBOARD_JS, text)
 
@@ -116,6 +127,23 @@ class Driver(ABC):
 
     async def dispose(self) -> None:
         return None
+
+
+async def _keyed_field(driver: Driver) -> Optional[FieldReading]:
+    """``FIELD_TEXT_JS`` with ``{"key": True}`` in the page's document."""
+    from ..page_functions import FIELD_TEXT_JS
+    from ..typing_engine.typer import FieldReading
+
+    read = await driver.evaluate(FIELD_TEXT_JS, {"key": True})
+    return FieldReading(read["key"], read["text"]) if isinstance(read, dict) and "text" in read else None
+
+
+async def _own_field(driver: Driver) -> FieldReading:
+    """A driver that reads the field its own way and names no place keeps that reading, unchecked: the key the same every time,
+    even when its text is None, as it cannot tell that nothing has the focus from a field it cannot read."""
+    from ..typing_engine.typer import FieldReading
+
+    return FieldReading("", await driver.field_text())
 
 
 AsyncFn = Callable[..., Awaitable[Any]]
@@ -183,6 +211,14 @@ class _FunctionDriver(Driver):
             return await fn()
         return await super().field_text()
 
+    async def field(self) -> Optional[FieldReading]:
+        fn = self._fns.get("field")
+        if fn is not None:
+            return await fn()
+        if self._fns.get("field_text") is not None:
+            return await _own_field(self)
+        return await _keyed_field(self)
+
     async def insert_text(self, text: str) -> None:
         fn = self._fns.get("insert_text")
         if fn:
@@ -223,6 +259,7 @@ def define_driver(
     set_clipboard: Optional[AsyncFn] = None,
     insert_text: Optional[AsyncFn] = None,
     field_text: Optional[AsyncFn] = None,
+    field: Optional[AsyncFn] = None,
     dispose: Optional[AsyncFn] = None,
     mouse_down: Optional[AsyncFn] = None,
     mouse_up: Optional[AsyncFn] = None,
@@ -244,6 +281,7 @@ def define_driver(
         set_clipboard=set_clipboard,
         insert_text=insert_text,
         field_text=field_text,
+        field=field,
         dispose=dispose,
         mouse_down=mouse_down,
         mouse_up=mouse_up,

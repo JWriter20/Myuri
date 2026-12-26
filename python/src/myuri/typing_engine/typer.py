@@ -54,7 +54,11 @@ class TyperInput(Protocol):
     produces (emoji, 'é'); without it they are sent through ``down``/``up``.
     An optional ``text()`` gives the focused field's text, or None when no
     text field has the focus; with it, corrections work from what the field
-    holds (see the module doc).
+    holds (see the module doc). An optional ``field()`` gives the focused
+    element's place and text (:class:`FieldReading`); with it, the typer checks
+    and fixes only the field it began typing in: once the focus is elsewhere
+    (a code box that moves it to the next), it sends the rest of its keys and
+    fixes nothing.
     """
 
     async def down(self, key: str) -> None: ...
@@ -130,11 +134,21 @@ def plan_typing(
 
 
 @dataclass
+class FieldReading:
+    """Where the focus is (``key``, the same for the same element) and that element's text (None when it is no text field)."""
+
+    key: str
+    text: Optional[str]
+
+
+@dataclass
 class _Fix:
     """Strokes that stand for the planned ones up to ``end``."""
 
     strokes: List[Stroke]
     end: int
+    # Checks before the fix's own strokes, by stroke.
+    checks: Optional[Dict[int, Callable[[], Awaitable[Optional["_Fix"]]]]] = None
 
 
 FIELD_REPAIRS_MAX = 4
@@ -218,9 +232,38 @@ class HumanTyper:
         if not text:
             return TypeResult(True)
         strokes, actions, down_at = plan_typing(text, self._mistake_multiplier, self._rng, self._timing)
-        read = getattr(self._input, "text", None)
+        text_of = getattr(self._input, "text", None)
+        field_of = getattr(self._input, "field", None)
+        readable = field_of is not None or text_of is not None
         skip = _unreadable(text)
-        base = await read() if read is not None and not skip else None
+        # The field it begins in is the only one it reads or fixes: once the focus has left it, nothing more is read.
+        state: Dict[str, Optional[str]] = {}
+        moved: List[bool] = [False]
+
+        async def read() -> Optional[str]:
+            if moved[0]:
+                return None
+            if field_of is None:
+                return await text_of()  # type: ignore[misc]
+            now = await field_of()
+            key = now.key if now is not None else None
+            if "key" not in state:
+                state["key"] = key
+            elif key != state["key"]:
+                moved[0] = True
+                return None
+            return now.text if now is not None else None
+
+        base = await read() if readable and not skip else None
+
+        def guard(n: int) -> Dict[int, Callable[[], Awaitable[Optional[_Fix]]]]:
+            """Before each key of a fix, the focus is checked: none goes into another element."""
+
+            async def check() -> Optional[_Fix]:
+                await read()
+                return _Fix([], n) if moved[0] else None
+
+            return {i: check for i in range(n)}
         # What the field holds after each stroke, as the typist means it.
         shown: List[str] = []
         for st in strokes:
@@ -228,7 +271,7 @@ class HumanTyper:
             shown.append(prev[:-1] if st.char == "" else prev + st.char)
         # Before a run of Backspaces, the field is checked against what it should hold: a difference is fixed in its place.
         checks: Dict[int, Callable[[], Awaitable[Optional[_Fix]]]] = {}
-        if base is not None and read is not None:
+        if base is not None:
             for i, st in enumerate(strokes):
                 if st.char != "" or (i > 0 and strokes[i - 1].char == ""):
                     continue
@@ -237,10 +280,11 @@ class HumanTyper:
                     end += 1
 
                 async def check(i: int = i, end: int = end, base: str = base) -> Optional[_Fix]:
-                    actual = await read()  # type: ignore[misc]
+                    actual = await read()
                     if actual is None or field_holds(actual, base + (shown[i - 1] if i else "")):
                         return None
-                    return _Fix(_repair_strokes(actual, base + shown[end]), end)
+                    fix = _repair_strokes(actual, base + shown[end])
+                    return _Fix(fix, end, guard(len(fix)))
 
                 checks[i] = check
 
@@ -261,11 +305,11 @@ class HumanTyper:
         await self._play(actions, on_action, checks)
         if skip:
             return TypeResult(False, skip)
-        if base is None or read is None:
+        if base is None:
             return TypeResult(
                 False,
                 "no text field has the focus that the page lets myuri read"
-                if read is not None
+                if readable
                 else "the input gives no way to read the field",
             )
         # At the end, as a person looks over the field: any difference is fixed.
@@ -273,6 +317,8 @@ class HumanTyper:
         last = char_to_stroke(text[-1])
         for round_ in range(FIELD_REPAIRS_MAX + 1):
             actual = await read()
+            if moved[0]:
+                return TypeResult(False, "focus moved")
             if actual is None:
                 return TypeResult(False, "the field lost the focus while it was typed in")
             if field_holds(actual, wanted):
@@ -281,7 +327,7 @@ class HumanTyper:
                 raise TypingMismatch(len(actual), len(wanted))
             backspaces, retype = repair_of(actual, wanted)
             fix = [Stroke("Backspace") for _ in range(backspaces)] if backspaces else [char_to_stroke(c) for c in retype]
-            await self._play(self._timing.plan(fix, last)[0], self._fix_actions())
+            await self._play(self._timing.plan(fix, last)[0], self._fix_actions(), guard(len(fix)))
         raise AssertionError("unreachable")
 
     def _fix_actions(self) -> Callable[[KeyAction], None]:
@@ -312,7 +358,7 @@ class HumanTyper:
 
         Keys are sent without waiting for the page to handle the last; text,
         the field's reading and the end wait for them. ``checks``, by stroke,
-        run before its keydown once the keys before it are handled; one may
+        run before its keydown (or insert) once the keys before it are handled; one may
         give the strokes to play in place of it up to their ``end`` stroke. If
         the input throws, every key still held is released before the error
         propagates.
@@ -349,7 +395,7 @@ class HumanTyper:
                 failed()
                 if a.stroke is not None and a.stroke <= skip_to:
                     continue
-                check = checks.pop(a.stroke, None) if checks and a.type == "down" and a.stroke is not None else None
+                check = checks.pop(a.stroke, None) if checks and a.type != "up" and a.stroke is not None else None
                 if check is not None:
                     # At the time the stroke is due: the reading is part of the pause before it.
                     due = start + a.at - self._clock.now()
@@ -364,7 +410,7 @@ class HumanTyper:
                             await send(self._input.up(key))
                         held.clear()
                         await handled()
-                        await self._play(self._timing.plan(fix.strokes)[0], self._fix_actions())
+                        await self._play(self._timing.plan(fix.strokes)[0], self._fix_actions(), fix.checks)
                         skip_to = fix.end
                         last = max(b.at for b in actions if b.stroke is not None and b.stroke <= skip_to)
                         start = self._clock.now() - last
