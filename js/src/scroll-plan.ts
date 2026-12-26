@@ -1,6 +1,6 @@
 import { VIEWPORT_PADDING } from './geometry.js'
 import type { BoundingBox } from './math.js'
-import { HIT_TEST_JS } from './page-functions.js'
+import { DRAWN_PARENT_JS, HIT_TEST_JS } from './page-functions.js'
 
 /** One pass of the container-aware scroll planner (see SCROLL_PLAN_JS). */
 export interface ScrollPlan {
@@ -94,8 +94,9 @@ export interface ScrollPlanArgs {
   step?: number
 }
 
-// The plan, given the hit test a press is judged by (HIT_TEST_JS); SCROLL_PLAN_JS passes it in, in the page.
-const planScroll = (el: HTMLElement, arg: ScrollPlanArgs, hitTest: typeof HIT_TEST_JS): ScrollPlan | null => {
+// The plan, given the hit test a press is judged by (HIT_TEST_JS) and the climb up the tree as drawn
+// (DRAWN_PARENT_JS); SCROLL_PLAN_JS passes them in, in the page.
+const planScroll = (el: HTMLElement, arg: ScrollPlanArgs, hitTest: typeof HIT_TEST_JS, up: typeof DRAWN_PARENT_JS): ScrollPlan | null => {
   const view = document.defaultView
   // Offset of a node's document viewport in this window's coordinates, so
   // every rect from inside a same-origin iframe of this window is translated
@@ -145,13 +146,13 @@ const planScroll = (el: HTMLElement, arg: ScrollPlanArgs, hitTest: typeof HIT_TE
       return true // a cross-origin frame element: `still` says
     }
   }
-  // Walk up through shadow hosts AND same-origin frame boundaries.
+  // Walk up the tree as drawn (a slotted node's slot, its parent, a shadow
+  // root's host), then out of a same-origin frame to its frame element.
   const stepUp = (node: Element): Element | null => {
-    if (node.parentElement) return node.parentElement
-    const r = node.getRootNode() as ShadowRoot | Document
-    if ((r as ShadowRoot).host) return (r as ShadowRoot).host as Element
+    const n = up(node)
+    if (n) return n
     try {
-      return ((r as Document).defaultView?.frameElement as Element | null) ?? null
+      return ((node.getRootNode() as Document).defaultView?.frameElement as Element | null) ?? null
     } catch {
       return null
     }
@@ -664,9 +665,9 @@ const planScroll = (el: HTMLElement, arg: ScrollPlanArgs, hitTest: typeof HIT_TE
  * the world's own global, which no element's `defaultView` is.
  */
 export const SCROLL_PLAN_JS: (el: HTMLElement, arg: ScrollPlanArgs) => ScrollPlan | null = Object.defineProperty(
-  (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan | null => planScroll(el, arg, HIT_TEST_JS),
-  // What a driver sends the page is the function's text: the plan with the hit test written into it. Made from
-  // the two functions' text, so no code is compiled from a string here or in the page (a strict CSP allows it).
+  (el: HTMLElement, arg: ScrollPlanArgs): ScrollPlan | null => planScroll(el, arg, HIT_TEST_JS, DRAWN_PARENT_JS),
+  // What a driver sends the page is the function's text: the plan with the hit test and the climb written into it.
+  // Made from the functions' text, so no code is compiled from a string here or in the page (a strict CSP allows it).
   'toString',
-  { value: () => `(el, arg) => (${planScroll})(el, arg, ${HIT_TEST_JS})` },
+  { value: () => `(el, arg) => (${planScroll})(el, arg, ${HIT_TEST_JS}, ${DRAWN_PARENT_JS})` },
 )

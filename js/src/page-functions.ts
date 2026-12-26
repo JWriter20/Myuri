@@ -71,6 +71,27 @@ export const RESOLVE_SELECTOR_JS = (selector: string): Element | null => {
   return resolve(selector)
 }
 
+/**
+ * The box an element is drawn in: a slotted element's slot, else its parent,
+ * else the host of its shadow root; null at the top of its document. Every
+ * climb that looks for what scrolls, clips or covers an element goes this way,
+ * up the tree as drawn: content slotted into a scroller in a shadow root
+ * scrolls in that scroller, though its parent is the host.
+ */
+export const DRAWN_PARENT_JS = (n: Element): Element | null =>
+  n.assignedSlot || n.parentElement || ((n.getRootNode() as ShadowRoot).host as Element | undefined) || null
+
+/**
+ * A page function that climbs the tree as drawn: `fn` is given
+ * DRAWN_PARENT_JS first. What a driver sends the page is the function's text,
+ * with the helper's text written into it, so no code is compiled from a
+ * string here or in the page (a strict CSP allows it).
+ */
+const climbing = <T, A, R>(fn: (up: typeof DRAWN_PARENT_JS, el: T, arg: A) => R): ((el: T, arg: A) => R) =>
+  Object.defineProperty((el: T, arg: A): R => fn(DRAWN_PARENT_JS, el, arg), 'toString', {
+    value: () => `(el, arg) => (${fn})(${DRAWN_PARENT_JS}, el, arg)`,
+  })
+
 export interface HitTestArgs {
   x: number
   y: number
@@ -83,7 +104,7 @@ export interface HitTestArgs {
  * element, its label's control, or the button or link it is in. The point is
  * the element's middle when `at` is null.
  */
-export const HIT_TEST_JS = (e: Element, at: HitTestArgs | null): string | null => {
+export const HIT_TEST_JS = climbing((up, e: Element, at: HitTestArgs | null): string | null => {
   // A press reaches a frame's document only on the frame itself, not on a link or button around it.
   const frame = e.localName === 'iframe' || e.localName === 'frame'
   const field = (!frame && (e.closest('label') as HTMLLabelElement | null)?.control) || e
@@ -114,11 +135,11 @@ export const HIT_TEST_JS = (e: Element, at: HitTestArgs | null): string | null =
     hit = inner
   }
   // Up the tree as drawn: a slotted node sits in its slot, so a slotted icon is inside the shadow button it fills.
-  for (let n: Node | null = hit; n; n = (n as Element).assignedSlot || n.parentNode || (n as ShadowRoot).host || null) {
+  for (let n: Element | null = hit; n; n = up(n)) {
     if (n === e || n === target || n === field || (n as HTMLLabelElement).control === field) return null
   }
   return hit ? `<${hit.localName}> intercepts pointer events` : 'element is not at the point'
-}
+})
 
 export interface FrameView {
   /** The viewport of the frame's window. */
@@ -136,7 +157,7 @@ export interface FrameView {
  * that shows, when it is a frame too) cut off. What merely covers the frame is
  * the hit test's to find.
  */
-export const FRAME_VIEW_JS = (frame: Element, shown: BoundingBox | null): FrameView => {
+export const FRAME_VIEW_JS = climbing((up, frame: Element, shown: BoundingBox | null): FrameView => {
   const doc = frame.ownerDocument
   const view = doc.defaultView as Window
   const style = view.getComputedStyle(frame)
@@ -164,7 +185,6 @@ export const FRAME_VIEW_JS = (frame: Element, shown: BoundingBox | null): FrameV
   // other axis showing), and paint containment clips both. The body's overflow
   // is the viewport's.
   let position = style.position
-  const up = (n: Element): Element | null => n.parentElement || ((n.getRootNode() as ShadowRoot).host as Element | undefined) || null
   const set = (v: string | undefined) => !!v && v !== 'none' && v !== 'normal'
   const contains = (s: CSSStyleDeclaration, what: RegExp) => what.test(s.contain || '')
   const holdsFixed = (s: CSSStyleDeclaration) =>
@@ -199,7 +219,7 @@ export const FRAME_VIEW_JS = (frame: Element, shown: BoundingBox | null): FrameV
     clip: { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) },
     scrolls: !/^(no|off|noscroll)$/i.test(frame.getAttribute('scrolling') || ''),
   }
-}
+})
 
 /** The element's border box in the viewport of the window that runs this, or null when it has no size. */
 export const BOX_JS = (el: Element): BoundingBox | null => {
