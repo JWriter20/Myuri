@@ -128,10 +128,16 @@ export const HIT_TEST_JS = climbing((up, e: Element, at: HitTestArgs | null): st
     x = r.left + r.width / 2
     y = r.top + r.height / 2
   }
+  // The shadow roots around the element: a closed one is not on its host, but is the root of what is in it.
+  const roots: ShadowRoot[] = []
+  for (let r = e.getRootNode() as ShadowRoot; r.host; r = r.host.getRootNode() as ShadowRoot) roots.push(r)
+  // Down from the document, into a root only where its host is hit: asked of
+  // the root alone, Firefox does not say what outside of it covers the point.
   let hit = e.ownerDocument.elementFromPoint(x, y)
-  while (hit?.shadowRoot) {
-    const inner = hit.shadowRoot.elementFromPoint(x, y)
-    if (!inner || inner === hit) break
+  while (hit) {
+    const host: Element = hit
+    const inner = (host.shadowRoot ?? roots.find((r) => r.host === host))?.elementFromPoint(x, y)
+    if (!inner || inner === host) break
     hit = inner
   }
   // Up the tree as drawn: a slotted node sits in its slot, so a slotted icon is inside the shadow button it fills.
@@ -162,11 +168,21 @@ export const FRAME_VIEW_JS = climbing((up, frame: Element, shown: BoundingBox | 
   const view = doc.defaultView as Window
   const style = view.getComputedStyle(frame)
   const px = (v: string) => parseFloat(v) || 0
-  const r = frame.getBoundingClientRect()
-  const x = r.x + frame.clientLeft + px(style.paddingLeft)
-  const y = r.y + frame.clientTop + px(style.paddingTop)
-  const width = Math.max(0, frame.clientWidth - px(style.paddingLeft) - px(style.paddingRight))
-  const height = Math.max(0, frame.clientHeight - px(style.paddingTop) - px(style.paddingBottom))
+  // An element's padding box as it is drawn: its rect is scaled by a transform
+  // or a zoom, its client and offset sizes are not. An SVG element has no such
+  // sizes, and is taken whole.
+  const inside = (n: HTMLElement) => {
+    const r = n.getBoundingClientRect()
+    if (n.offsetWidth === undefined) return { x: r.x, y: r.y, width: r.width, height: r.height, sx: 1, sy: 1 }
+    const sx = n.offsetWidth ? r.width / n.offsetWidth : 1
+    const sy = n.offsetHeight ? r.height / n.offsetHeight : 1
+    return { x: r.x + n.clientLeft * sx, y: r.y + n.clientTop * sy, width: n.clientWidth * sx, height: n.clientHeight * sy, sx, sy }
+  }
+  const f = inside(frame as HTMLElement)
+  const x = f.x + px(style.paddingLeft) * f.sx
+  const y = f.y + px(style.paddingTop) * f.sy
+  const width = Math.max(0, f.width - (px(style.paddingLeft) + px(style.paddingRight)) * f.sx)
+  const height = Math.max(0, f.height - (px(style.paddingTop) + px(style.paddingBottom)) * f.sy)
   let left = x
   let top = y
   let right = x + width
@@ -183,32 +199,59 @@ export const FRAME_VIEW_JS = climbing((up, frame: Element, shown: BoundingBox | 
   // holds fixed boxes too: one with a transform, a filter, a perspective or
   // containment. Each axis clips on its own (`overflow-x: clip` leaves the
   // other axis showing), and paint containment clips both. The body's overflow
-  // is the viewport's.
+  // is the viewport's. Nothing around an element in the top layer clips it.
+  // An inline box takes no overflow, transform or containment, a table's row or
+  // column no overflow or containment, and `display: contents` leaves no box.
+  // A size container has no layout containment, so it holds no positioned box.
   let position = style.position
   const set = (v: string | undefined) => !!v && v !== 'none' && v !== 'normal'
   const contains = (s: CSSStyleDeclaration, what: RegExp) => what.test(s.contain || '')
-  const holdsFixed = (s: CSSStyleDeclaration) =>
-    set(s.transform) ||
-    set(s.perspective) ||
+  const holdsFixed = (s: CSSStyleDeclaration, inline: boolean, boxed: boolean) =>
     set(s.filter) ||
     set((s as any).backdropFilter) ||
-    set((s as any).translate) ||
-    set((s as any).rotate) ||
-    set((s as any).scale) ||
-    set((s as any).containerType) ||
-    contains(s, /layout|paint|strict|content/) ||
-    /transform|perspective|filter|translate|rotate|scale/.test(s.willChange || '')
-  for (let n = up(frame); n && n !== doc.body && n !== doc.documentElement; n = up(n)) {
+    /filter/.test(s.willChange || '') ||
+    (!inline &&
+      (set(s.transform) ||
+        set(s.perspective) ||
+        set((s as any).translate) ||
+        set((s as any).rotate) ||
+        set((s as any).scale) ||
+        (boxed && contains(s, /layout|paint|strict|content/)) ||
+        /transform|perspective|translate|rotate|scale/.test(s.willChange || '')))
+  const inTopLayer = (n: Element) =>
+    [':popover-open', ':modal', ':fullscreen'].some((state) => {
+      try {
+        return n.matches(state)
+      } catch {
+        return false // a browser without it
+      }
+    })
+  for (let n: Element | null = frame; n && !inTopLayer(n); ) {
+    n = up(n)
+    if (!n || n === doc.body || n === doc.documentElement) break
     const s = view.getComputedStyle(n)
-    if (!holdsFixed(s) && (position === 'fixed' || (position === 'absolute' && s.position === 'static'))) continue
-    const paint = contains(s, /paint|strict|content/)
-    const clipX = paint || s.overflowX !== 'visible'
-    const clipY = paint || s.overflowY !== 'visible'
+    if (s.display === 'contents') continue
+    // An SVG element's `display` says inline of one that clips.
+    const inline = /^(inline|ruby.*)$/.test(s.display) && (n as HTMLElement).offsetWidth !== undefined
+    const boxed = !inline && !/^table-(row|column|header|footer)/.test(s.display)
+    if (!holdsFixed(s, inline, boxed) && (position === 'fixed' || (position === 'absolute' && s.position === 'static'))) continue
+    const paint = boxed && contains(s, /paint|strict|content/)
+    const clipX = paint || (boxed && s.overflowX !== 'visible')
+    const clipY = paint || (boxed && s.overflowY !== 'visible')
     if (clipX || clipY) {
-      const b = n.getBoundingClientRect()
-      const l = b.x + n.clientLeft
-      const t = b.y + n.clientTop
-      cut(clipX ? l : -Infinity, clipY ? t : -Infinity, clipX ? l + n.clientWidth : Infinity, clipY ? t + n.clientHeight : Infinity)
+      const b = inside(n as HTMLElement)
+      // How far past its padding box a box that is no scroller lets its content
+      // show: its clip margin, which can start at the border or the content box.
+      const from: string = (s as any).overflowClipMargin || ''
+      const length = px(/[\d.]+/.exec(from)?.[0] ?? '')
+      const past = (overflow: string, border: string, padding: string) =>
+        !/clip|visible/.test(overflow) ? 0 : length + (/border/.test(from) ? px(border) : /content/.test(from) ? -px(padding) : 0)
+      cut(
+        clipX ? b.x - past(s.overflowX, s.borderLeftWidth, s.paddingLeft) * b.sx : -Infinity,
+        clipY ? b.y - past(s.overflowY, s.borderTopWidth, s.paddingTop) * b.sy : -Infinity,
+        clipX ? b.x + b.width + past(s.overflowX, s.borderRightWidth, s.paddingRight) * b.sx : Infinity,
+        clipY ? b.y + b.height + past(s.overflowY, s.borderBottomWidth, s.paddingBottom) * b.sy : Infinity,
+      )
     }
     position = s.position
   }
