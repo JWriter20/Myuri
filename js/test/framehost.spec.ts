@@ -301,6 +301,77 @@ describe.skipIf(!hasChromium)('a host of locators in frames (live browser)', () 
     }
   })
 
+  /**
+   * Click the button of the 300x200 frame F in `body`, at (200, 150) of it and 80x40, through a locator host: whether F
+   * is of the page's origin or not (an opaque one). The error, and how often the button and anything at all was pressed.
+   */
+  async function clickIn(body: string, sandbox: string) {
+    const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
+    try {
+      await page.setContent(`<!doctype html><html><body style="margin:0">${RECORD}${body.replaceAll('FRAME', `iframe ${sandbox} srcdoc="${esc(`<!doctype html><html><body style="margin:0">${RECORD}
+        <button id="target" style="position:absolute;left:200px;top:150px;width:80px;height:40px"></button></body></html>`)}"`)}</body></html>`)
+      const [top, frame] = page.frames()
+      // From the frame itself: no selector goes into a closed shadow root.
+      const target = frame.locator('#target')
+      await target.waitFor()
+      const error = await new Actions(new LocatorHost(page), makeRng(7), { os: 'windows' }).click(target, { attempts: 1 }).then(
+        () => null,
+        (e) => e,
+      )
+      const presses = [...(await top.evaluate(() => (window as any).presses)), ...(await frame.evaluate(() => (window as any).presses))]
+      return { error, presses }
+    } finally {
+      await page.close()
+    }
+  }
+
+  const F = '<FRAME style="width:300px;height:200px;border:0"></iframe>'
+  const HELD = '<FRAME style="width:300px;height:200px;border:0;position:absolute"></iframe>'
+  const SCALED = 'transform:scale(1.5);transform-origin:0 0'
+  const SMALL = 'width:100px;height:60px;overflow:hidden'
+  const COVER = '<div style="position:absolute;left:0;top:0;width:500px;height:400px"></div>'
+  const root = (mode: string, html: string) => `<div><template shadowrootmode="${mode}">${html}</template></div>`
+
+  for (const [origin, sandbox] of [['same-origin', ''], ['cross-origin', 'sandbox="allow-scripts"']] as const) {
+    // Mirrored in python/tests/test_whole_frames.py.
+    for (const [where, body] of [
+      ['in a closed shadow root', root('closed', F)],
+      ['in an open shadow root in a closed one', root('closed', root('open', F))],
+      ['in a closed shadow root in a closed one', root('closed', root('closed', F))],
+      ['that is scaled', `<FRAME style="width:300px;height:200px;border:10px solid;padding:10px;${SCALED}"></iframe>`],
+      ['in a scaled box that hides its overflow', `<div style="width:300px;height:200px;overflow:hidden;${SCALED}">${F}</div>`],
+      ['in an inline box, which clips nothing', `<span style="overflow:hidden">${F}</span>`],
+      ['in an element with no box, which clips nothing', `<div style="display:contents;overflow:hidden">${F}</div>`],
+      ['in a foreignObject', `<svg width="400" height="300"><foreignObject width="400" height="300">${F}</foreignObject></svg>`],
+      ['within the clip margin of a box', `<div style="width:300px;height:60px;overflow:clip;overflow-clip-margin:300px">${F}</div>`],
+      ['in a popover of a small box', `<div style="${SMALL};transform:translate(0)"><div id="pop" popover="manual">${F}</div></div><script>pop.showPopover()</script>`],
+      ['in a modal dialog of a small box', `<div style="${SMALL};transform:translate(0)"><dialog id="modal">${F}</dialog></div><script>modal.showModal()</script>`],
+      ['positioned out of a small box, by way of an inline box with a transform', `<div style="${SMALL}"><span style="transform:translate(0)">${HELD}</span></div>`],
+      ['positioned out of a small box, by way of a size container', `<div style="${SMALL}"><div style="container-type:inline-size">${HELD}</div></div>`],
+    ]) {
+      it(`presses a button in a ${origin} frame ${where}`, async () => {
+        expect(await clickIn(body, sandbox)).toEqual({ error: null, presses: ['target'] })
+      })
+    }
+
+    for (const [where, body, why] of [
+      ['that an element over its closed shadow root covers', root('closed', F) + COVER, '<div> intercepts pointer events'],
+      ['that an element in its closed shadow root covers', root('closed', F + COVER), '<div> intercepts pointer events'],
+      ['that an element in the closed root around its own covers', root('closed', root('closed', F) + COVER), '<div> intercepts pointer events'],
+      ['that a scaled box cuts off', `<div style="width:300px;height:120px;overflow:clip;${SCALED}">${F}</div>`, CUT_OFF],
+      ['that is scaled past the edge of a box', `<div style="width:290px;height:300px;overflow:clip"><FRAME style="width:300px;height:200px;border:0;${SCALED}"></iframe></div>`, CUT_OFF],
+      ['that a box cuts off past its clip margin', `<div style="width:300px;height:60px;overflow:clip;overflow-clip-margin:20px">${F}</div>`, CUT_OFF],
+      ['that a box in a popover cuts off', `<div id="pop" popover="manual"><div style="width:300px;height:120px;overflow:clip">${F}</div></div><script>pop.showPopover()</script>`, CUT_OFF],
+    ]) {
+      it(`misses a button in a ${origin} frame ${where}`, async () => {
+        const { error, presses } = await clickIn(body, sandbox)
+        expect(error).toBeInstanceOf(Missed)
+        expect(error.message).toBe(why)
+        expect(presses).toEqual([])
+      })
+    }
+  }
+
   it('presses a button that fills a frame shorter than the page’s edge margins', async () => {
     const presses = await pressesOf(framed('left:200px;top:150px;width:300px;height:40px', 'left:0;top:0;width:40px;height:40px'))
     expect(presses.map((p) => p[2])).toEqual(['target'])
