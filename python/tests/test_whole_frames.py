@@ -55,6 +55,9 @@ WHOLE = {
     "<script>modal.showModal()</script>",
     "out of an inline transform": f'<div style="{SMALL}"><span style="transform:translate(0)">{HELD}</span></div>',
     "out of a size container": f'<div style="{SMALL}"><div style="container-type:inline-size">{HELD}</div></div>',
+    "out of a contained table row": f'<div style="{SMALL}"><table><tr style="contain:paint"><td>{HELD}</td></tr></table></div>',
+    "within a clip margin from the border": '<div style="width:300px;height:60px;border:60px solid;overflow:clip;'
+    f'overflow-clip-margin:border-box 80px">{F}</div>',
 }
 COVERED = "<div> intercepts pointer events"
 NOT_WHOLE = {
@@ -65,6 +68,9 @@ NOT_WHOLE = {
     "scaled past a box": (f'<div style="width:290px;height:300px;overflow:clip">{frame(SCALED)}</div>', CUT_OFF),
     "past a clip margin": (
         f'<div style="width:300px;height:60px;overflow:clip;overflow-clip-margin:20px">{F}</div>', CUT_OFF),
+    "past a clip margin from the content": (
+        '<div style="width:300px;height:60px;padding:90px 0;overflow:clip;'
+        f'overflow-clip-margin:content-box 80px">{F}</div>', CUT_OFF),
     "cut in a popover": (
         f'<div id="pop" popover="manual"><div style="width:300px;height:120px;overflow:clip">{F}</div></div>'
         "<script>pop.showPopover()</script>", CUT_OFF),

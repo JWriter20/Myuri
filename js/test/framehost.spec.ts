@@ -348,6 +348,8 @@ describe.skipIf(!hasChromium)('a host of locators in frames (live browser)', () 
       ['in a modal dialog of a small box', `<div style="${SMALL};transform:translate(0)"><dialog id="modal">${F}</dialog></div><script>modal.showModal()</script>`],
       ['positioned out of a small box, by way of an inline box with a transform', `<div style="${SMALL}"><span style="transform:translate(0)">${HELD}</span></div>`],
       ['positioned out of a small box, by way of a size container', `<div style="${SMALL}"><div style="container-type:inline-size">${HELD}</div></div>`],
+      ['positioned out of a small box, by way of a table row with containment', `<div style="${SMALL}"><table><tr style="contain:paint"><td>${HELD}</td></tr></table></div>`],
+      ['within the clip margin of a box, from its border', `<div style="width:300px;height:60px;border:60px solid;overflow:clip;overflow-clip-margin:border-box 80px">${F}</div>`],
     ]) {
       it(`presses a button in a ${origin} frame ${where}`, async () => {
         expect(await clickIn(body, sandbox)).toEqual({ error: null, presses: ['target'] })
@@ -361,6 +363,7 @@ describe.skipIf(!hasChromium)('a host of locators in frames (live browser)', () 
       ['that a scaled box cuts off', `<div style="width:300px;height:120px;overflow:clip;${SCALED}">${F}</div>`, CUT_OFF],
       ['that is scaled past the edge of a box', `<div style="width:290px;height:300px;overflow:clip"><FRAME style="width:300px;height:200px;border:0;${SCALED}"></iframe></div>`, CUT_OFF],
       ['that a box cuts off past its clip margin', `<div style="width:300px;height:60px;overflow:clip;overflow-clip-margin:20px">${F}</div>`, CUT_OFF],
+      ['that a box cuts off past its clip margin, from its content', `<div style="width:300px;height:60px;padding:90px 0;overflow:clip;overflow-clip-margin:content-box 80px">${F}</div>`, CUT_OFF],
       ['that a box in a popover cuts off', `<div id="pop" popover="manual"><div style="width:300px;height:120px;overflow:clip">${F}</div></div><script>pop.showPopover()</script>`, CUT_OFF],
     ]) {
       it(`misses a button in a ${origin} frame ${where}`, async () => {

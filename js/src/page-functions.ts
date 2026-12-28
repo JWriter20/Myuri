@@ -200,13 +200,13 @@ export const FRAME_VIEW_JS = climbing((up, frame: Element, shown: BoundingBox | 
   // containment. Each axis clips on its own (`overflow-x: clip` leaves the
   // other axis showing), and paint containment clips both. The body's overflow
   // is the viewport's. Nothing around an element in the top layer clips it.
-  // An inline box takes no overflow, transform or containment, a table's row no
-  // overflow or containment, and `display: contents` leaves no box at all.
+  // An inline box takes no overflow, transform or containment, a table's row or
+  // column no overflow or containment, and `display: contents` leaves no box.
   // A size container has no layout containment, so it holds no positioned box.
   let position = style.position
   const set = (v: string | undefined) => !!v && v !== 'none' && v !== 'normal'
   const contains = (s: CSSStyleDeclaration, what: RegExp) => what.test(s.contain || '')
-  const holdsFixed = (s: CSSStyleDeclaration, inline: boolean) =>
+  const holdsFixed = (s: CSSStyleDeclaration, inline: boolean, boxed: boolean) =>
     set(s.filter) ||
     set((s as any).backdropFilter) ||
     /filter/.test(s.willChange || '') ||
@@ -216,7 +216,7 @@ export const FRAME_VIEW_JS = climbing((up, frame: Element, shown: BoundingBox | 
         set((s as any).translate) ||
         set((s as any).rotate) ||
         set((s as any).scale) ||
-        contains(s, /layout|paint|strict|content/) ||
+        (boxed && contains(s, /layout|paint|strict|content/)) ||
         /transform|perspective|translate|rotate|scale/.test(s.willChange || '')))
   const inTopLayer = (n: Element) =>
     [':popover-open', ':modal', ':fullscreen'].some((state) => {
@@ -233,22 +233,24 @@ export const FRAME_VIEW_JS = climbing((up, frame: Element, shown: BoundingBox | 
     if (s.display === 'contents') continue
     // An SVG element's `display` says inline of one that clips.
     const inline = /^(inline|ruby.*)$/.test(s.display) && (n as HTMLElement).offsetWidth !== undefined
-    if (!holdsFixed(s, inline) && (position === 'fixed' || (position === 'absolute' && s.position === 'static'))) continue
     const boxed = !inline && !/^table-(row|column|header|footer)/.test(s.display)
+    if (!holdsFixed(s, inline, boxed) && (position === 'fixed' || (position === 'absolute' && s.position === 'static'))) continue
     const paint = boxed && contains(s, /paint|strict|content/)
     const clipX = paint || (boxed && s.overflowX !== 'visible')
     const clipY = paint || (boxed && s.overflowY !== 'visible')
     if (clipX || clipY) {
       const b = inside(n as HTMLElement)
-      // How far past its edge a box that is no scroller lets its content show.
-      const margin = (overflow: string) => (/clip|visible/.test(overflow) ? px(/[\d.]+/.exec((s as any).overflowClipMargin || '')?.[0] ?? '') : 0)
-      const mx = margin(s.overflowX) * b.sx
-      const my = margin(s.overflowY) * b.sy
+      // How far past its padding box a box that is no scroller lets its content
+      // show: its clip margin, which can start at the border or the content box.
+      const from: string = (s as any).overflowClipMargin || ''
+      const length = px(/[\d.]+/.exec(from)?.[0] ?? '')
+      const past = (overflow: string, border: string, padding: string) =>
+        !/clip|visible/.test(overflow) ? 0 : length + (/border/.test(from) ? px(border) : /content/.test(from) ? -px(padding) : 0)
       cut(
-        clipX ? b.x - mx : -Infinity,
-        clipY ? b.y - my : -Infinity,
-        clipX ? b.x + b.width + mx : Infinity,
-        clipY ? b.y + b.height + my : Infinity,
+        clipX ? b.x - past(s.overflowX, s.borderLeftWidth, s.paddingLeft) * b.sx : -Infinity,
+        clipY ? b.y - past(s.overflowY, s.borderTopWidth, s.paddingTop) * b.sy : -Infinity,
+        clipX ? b.x + b.width + past(s.overflowX, s.borderRightWidth, s.paddingRight) * b.sx : Infinity,
+        clipY ? b.y + b.height + past(s.overflowY, s.borderBottomWidth, s.paddingBottom) * b.sy : Infinity,
       )
     }
     position = s.position
